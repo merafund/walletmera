@@ -69,4 +69,16 @@ interface IMERAWalletLoginRegistryErrors {
     error SatelliteRegistryOnly();
     /// @notice Referral data is canonical metadata and cannot be written on a satellite registry.
     error SatelliteReferralNotAllowed();
+    /// @notice ENS parent namehash cannot be zero.
+    error InvalidParentNode();
+    /// @notice Caller is neither the node owner nor an approved ENS operator.
+    error UnauthorizedNodeOperation();
+    /// @notice Registered login nodes can only move through the login migration flow.
+    error ProtectedLoginNode();
+    /// @notice The requested ENS node already has an owner.
+    error NodeAlreadyExists();
+    /// @notice Caller is not the registry owner or the restricted service operator.
+    error UnauthorizedServiceOperator();
+    /// @notice A service target requires the configured WalletMera resolver.
+    error DefaultResolverNotSet();
 }

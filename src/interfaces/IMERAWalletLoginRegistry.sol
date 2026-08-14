@@ -3,13 +3,20 @@ pragma solidity 0.8.34;
 
 import {IMERAWalletLoginRegistryMigration} from "./IMERAWalletLoginRegistryMigration.sol";
 import {MERAWalletLoginRegistryTypes} from "../types/MERAWalletLoginRegistryTypes.sol";
+import {IENSRegistry} from "./ens/IENSRegistry.sol";
 
 /// @notice External API of MERAWalletLoginRegistry (numeric bounds live in {MERAWalletLoginRegistryConstants}).
-interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration {
+interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSRegistry {
     /// @notice Authorization verifier used by satellite registrations and migration replays.
     function authorizationVerifier() external view returns (address);
     /// @notice Operating mode selected permanently at registry deployment.
     function REGISTRY_MODE() external view returns (MERAWalletLoginRegistryTypes.RegistryMode);
+    /// @notice ENS namehash of the externally owned parent namespace.
+    function PARENT_NODE() external view returns (bytes32);
+    /// @notice Resolver assigned automatically to newly registered login and service nodes.
+    function defaultResolver() external view returns (address);
+    /// @notice Restricted operator allowed to create direct service nodes under the parent.
+    function serviceOperator() external view returns (address);
     /// @notice Returns whether `factory` may register logins.
     function isFactory(address factory) external view returns (bool allowed);
     /// @dev Zero means absent; otherwise value is `committedAt + 1` for the matching commitment.
@@ -45,6 +52,10 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration {
     function addFactory(address factory) external;
     /// @notice Sets the optional registration authorization verifier.
     function setAuthorizationVerifier(address newVerifier) external;
+    /// @notice Updates the resolver assigned to future login and service nodes.
+    function setDefaultResolver(address newResolver) external;
+    /// @notice Replaces or revokes the restricted service-domain operator.
+    function setServiceOperator(address newOperator) external;
     /// @notice Sets the base paid-login price.
     function setBaseLoginPrice(uint256 newBaseLoginPrice) external;
     /// @notice Sets the short-login price multiplier.
@@ -59,6 +70,11 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration {
 
     /// @notice Sets the caller wallet's referrer login once.
     function setReferrer(string calldata referrerLogin) external;
+
+    /// @notice Creates an unused direct service node below {PARENT_NODE}.
+    function registerServiceDomain(bytes32 label, address nodeOwner, address target, uint64 nodeTTL)
+        external
+        returns (bytes32 node);
 
     /// @notice Applies an authorizer-approved canonical login swap to a satellite registry.
     function applyAuthorizedLoginMigration(
@@ -84,6 +100,10 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration {
     function referrerLoginOf(string calldata login) external view returns (string memory);
     /// @notice Validates login format and returns its hash.
     function validateLogin(string calldata login) external pure returns (bytes32);
+    /// @notice Returns the ENS node assigned to a normalized login.
+    function nodeOf(string calldata login) external view returns (bytes32);
+    /// @notice Returns whether `node` is protected as a registered login node.
+    function isLoginNode(bytes32 node) external view returns (bool);
 
     /// @notice Computes the commitment required for a future registration.
     function makeCommitment(

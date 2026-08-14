@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.34;
+
+import {Test} from "forge-std/Test.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
+import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
+import {IMERAWalletLoginRegistryErrors} from "../src/interfaces/IMERAWalletLoginRegistryErrors.sol";
+import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
+
+contract ENSWalletRolesMock {
+    address public immutable guardian;
+    address public immutable emergency;
+
+    constructor(address guardian_, address emergency_) {
+        guardian = guardian_;
+        emergency = emergency_;
+    }
+}
+
+contract ClassicAddrResolverMock {
+    address internal immutable _target;
+
+    constructor(address target_) {
+        _target = target_;
+    }
+
+    function addr(bytes32) external view returns (address) {
+        return _target;
+    }
+
+    function supportsInterface(bytes4) external pure returns (bool) {
+        return false;
+    }
+}
+
+contract ExtendedAddrResolverMock {
+    address internal immutable _target;
+
+    constructor(address target_) {
+        _target = target_;
+    }
+
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == 0x9061b923;
+    }
+
+    function resolve(bytes calldata, bytes calldata) external view returns (bytes memory) {
+        return abi.encode(_target);
+    }
+}
+
+contract MERAWalletENSTest is Test {
+    bytes32 internal parentNode;
+    address internal serviceOperator = address(0x515E);
+    address internal alice = address(0xA11CE);
+    address internal operator = address(0x0B);
+
+    MERAWalletLoginRegistry internal registry;
+    MERAWalletENSResolver internal resolver;
+
+    function setUp() public {
+        parentNode = _subnode(_subnode(bytes32(0), keccak256("eth")), keccak256("walletmera"));
+        registry = new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical, parentNode, serviceOperator
+        );
+        resolver = new MERAWalletENSResolver(address(registry));
+        registry.setDefaultResolver(address(resolver));
+        registry.addFactory(address(this));
+        vm.deal(address(this), 1_000 ether);
+    }
+
+    function testConstructorAndParentRecord() public view {
+        assertEq(registry.PARENT_NODE(), parentNode);
+        assertEq(registry.owner(parentNode), address(this));
+        assertEq(registry.defaultResolver(), address(resolver));
+        assertEq(registry.serviceOperator(), serviceOperator);
+        assertTrue(registry.recordExists(parentNode));
+        assertFalse(registry.recordExists(bytes32(uint256(1))));
+    }
+
+    function testConstructorRejectsZeroParentAndResolverRejectsInvalidRegistry() public {
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.InvalidParentNode.selector);
+        new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical, bytes32(0), address(0)
+        );
+
+        vm.expectRevert(MERAWalletENSResolver.InvalidRegistry.selector);
+        new MERAWalletENSResolver(address(0x1234));
+    }
+
+    function testOwnerCanUpdateResolverAndServiceOperator() public {
+        registry.setDefaultResolver(address(0));
+        assertEq(registry.defaultResolver(), address(0));
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.InvalidAddress.selector);
+        registry.setDefaultResolver(address(0x1234));
+
+        registry.setServiceOperator(address(0));
+        assertEq(registry.serviceOperator(), address(0));
+    }
+
+    function testRegistrationCreatesProtectedENSNodeAndDynamicAddress() public {
+        _register("alice", alice);
+        bytes32 aliceNode = registry.nodeOf("alice");
+
+        assertEq(aliceNode, _subnode(parentNode, keccak256("alice")));
+        assertEq(registry.owner(aliceNode), alice);
+        assertEq(registry.resolver(aliceNode), address(resolver));
+        assertEq(registry.ttl(aliceNode), 0);
+        assertTrue(registry.recordExists(aliceNode));
+        assertTrue(registry.isLoginNode(aliceNode));
+        assertEq(resolver.addr(aliceNode), alice);
+        assertEq(resolver.addr(aliceNode, 60), abi.encodePacked(alice));
+        assertEq(resolver.addr(aliceNode, 0), "");
+
+        vm.startPrank(alice);
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ProtectedLoginNode.selector);
+        registry.setOwner(aliceNode, address(0xB0B));
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ProtectedLoginNode.selector);
+        registry.setResolver(aliceNode, address(0xB0B));
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ProtectedLoginNode.selector);
+        registry.setRecord(aliceNode, alice, address(resolver), 1);
+        vm.expectRevert(MERAWalletENSResolver.ProtectedLoginNode.selector);
+        resolver.setAddr(aliceNode, address(0xB0B));
+        registry.setTTL(aliceNode, 300);
+        vm.stopPrank();
+        assertEq(registry.ttl(aliceNode), 300);
+    }
+
+    function testLoginRegistrationCannotOverwriteExistingServiceNode() public {
+        registry.registerServiceDomain(keccak256("alice"), address(this), address(0xCAFE), 0);
+        MERAWalletLoginRegistryTypes.RegistrationParams memory registration;
+        registration.login = "alice";
+        registration.walletId = keccak256("alice");
+        registration.wallet = alice;
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.NodeAlreadyExists.selector);
+        registry.registerLogin(registration);
+    }
+
+    function testOwnerAndApprovedOperatorCreateNestedSubdomainsAndAddressRecords() public {
+        _register("alice", alice);
+        bytes32 aliceNode = registry.nodeOf("alice");
+        bytes32 appLabel = keccak256("app");
+        bytes32 appNode = _subnode(aliceNode, appLabel);
+
+        vm.prank(alice);
+        assertEq(registry.setSubnodeOwner(aliceNode, appLabel, alice), appNode);
+        vm.prank(alice);
+        registry.setApprovalForAll(operator, true);
+        assertTrue(registry.isApprovedForAll(alice, operator));
+
+        vm.startPrank(operator);
+        registry.setResolver(appNode, address(resolver));
+        registry.setTTL(appNode, 120);
+        resolver.setAddr(appNode, address(0xBEEF));
+        bytes32 apiNode = registry.setSubnodeOwner(appNode, keccak256("api"), operator);
+        registry.setSubnodeRecord(appNode, keccak256("v2"), operator, address(resolver), 15);
+        vm.stopPrank();
+
+        assertEq(registry.owner(appNode), alice);
+        assertEq(registry.resolver(appNode), address(resolver));
+        assertEq(registry.ttl(appNode), 120);
+        assertEq(resolver.addr(appNode), address(0xBEEF));
+        assertEq(registry.owner(apiNode), operator);
+
+        vm.prank(alice);
+        registry.setApprovalForAll(operator, false);
+        vm.prank(operator);
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.UnauthorizedNodeOperation.selector);
+        registry.setTTL(appNode, 1);
+    }
+
+    function testSetRecordAndParentOwnershipFollowENSInterface() public {
+        bytes32 label = keccak256("docs");
+        registry.setSubnodeRecord(parentNode, label, alice, address(resolver), 60);
+        bytes32 node = _subnode(parentNode, label);
+
+        vm.prank(alice);
+        registry.setRecord(node, operator, address(0x1234), 90);
+        assertEq(registry.owner(node), operator);
+        assertEq(registry.resolver(node), address(0x1234));
+        assertEq(registry.ttl(node), 90);
+
+        registry.setOwner(parentNode, alice);
+        assertEq(registry.owner(), alice);
+        assertEq(registry.owner(parentNode), alice);
+    }
+
+    function testServiceOperatorCreatesOnlyUnusedDirectNodesAndOwnerCanRevokeIt() public {
+        bytes32 label = keccak256("registry");
+        vm.prank(serviceOperator);
+        bytes32 node = registry.registerServiceDomain(label, alice, address(0xCAFE), 42);
+        assertEq(node, _subnode(parentNode, label));
+        assertEq(registry.owner(node), alice);
+        assertEq(registry.resolver(node), address(resolver));
+        assertEq(registry.ttl(node), 42);
+        assertEq(resolver.addr(node), address(0xCAFE));
+
+        vm.prank(serviceOperator);
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.NodeAlreadyExists.selector);
+        registry.registerServiceDomain(label, alice, address(0), 0);
+
+        registry.setServiceOperator(address(0));
+        vm.prank(serviceOperator);
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.UnauthorizedServiceOperator.selector);
+        registry.registerServiceDomain(keccak256("rating"), alice, address(0), 0);
+    }
+
+    function testServiceTargetRequiresDefaultResolver() public {
+        registry.setDefaultResolver(address(0));
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.DefaultResolverNotSet.selector);
+        registry.registerServiceDomain(keccak256("registry"), alice, address(0xCAFE), 0);
+
+        bytes32 node = registry.registerServiceDomain(keccak256("no-target"), alice, address(0), 0);
+        assertEq(registry.resolver(node), address(0));
+    }
+
+    function testLoginMigrationMovesNodeOwnersAndKeepsChildren() public {
+        ENSWalletRolesMock aliceWallet = new ENSWalletRolesMock(address(0xAA), address(0xEE));
+        ENSWalletRolesMock bobWallet = new ENSWalletRolesMock(address(0xAA), address(0xEE));
+        _register("alice", address(aliceWallet));
+        _register("bobby", address(bobWallet));
+        bytes32 aliceNode = registry.nodeOf("alice");
+        bytes32 bobNode = registry.nodeOf("bobby");
+
+        vm.prank(address(aliceWallet));
+        bytes32 child = registry.setSubnodeOwner(aliceNode, keccak256("app"), address(0xA99));
+        vm.prank(address(aliceWallet));
+        registry.requestLoginMigration("alice", "bobby", address(bobWallet));
+        vm.prank(address(bobWallet));
+        registry.confirmLoginMigration("alice");
+
+        assertEq(registry.owner(aliceNode), address(bobWallet));
+        assertEq(registry.owner(bobNode), address(aliceWallet));
+        assertEq(resolver.addr(aliceNode), address(bobWallet));
+        assertEq(resolver.addr(bobNode), address(aliceWallet));
+        assertEq(registry.owner(child), address(0xA99));
+    }
+
+    function testWildcardResolveLegacyAndMulticoinForNestedNode() public {
+        _register("alice", alice);
+        bytes32 aliceNode = registry.nodeOf("alice");
+        bytes32 appNode;
+        vm.startPrank(alice);
+        appNode = registry.setSubnodeOwner(aliceNode, keccak256("app"), alice);
+        resolver.setAddr(appNode, address(0xBEEF));
+        vm.stopPrank();
+
+        bytes memory name = _dns2("app", "alice");
+        bytes memory legacy = resolver.resolve(name, abi.encodeWithSignature("addr(bytes32)", appNode));
+        assertEq(abi.decode(legacy, (address)), address(0xBEEF));
+
+        bytes memory multicoin = resolver.resolve(name, abi.encodeWithSignature("addr(bytes32,uint256)", appNode, 60));
+        assertEq(abi.decode(multicoin, (bytes)), abi.encodePacked(address(0xBEEF)));
+        bytes memory unsupported =
+            resolver.resolve(name, abi.encodeWithSignature("addr(bytes32,uint256)", appNode, 501));
+        assertEq(abi.decode(unsupported, (bytes)), "");
+    }
+
+    function testWildcardRoutesClassicAndExtendedCustomResolvers() public {
+        bytes32 classicNode = registry.setSubnodeOwner(parentNode, keccak256("classic"), address(this));
+        ClassicAddrResolverMock classic = new ClassicAddrResolverMock(address(0xCAFE));
+        registry.setResolver(classicNode, address(classic));
+        bytes memory classicResult =
+            resolver.resolve(_dns1("classic"), abi.encodeWithSignature("addr(bytes32)", classicNode));
+        assertEq(abi.decode(classicResult, (address)), address(0xCAFE));
+        vm.expectRevert(MERAWalletENSResolver.InvalidResolveData.selector);
+        resolver.resolve(_dns1("classic"), abi.encodeWithSignature("addr(bytes32)", bytes32(uint256(1))));
+        vm.expectRevert(MERAWalletENSResolver.UnsupportedResolverProfile.selector);
+        resolver.resolve(_dns1("classic"), abi.encodeWithSignature("text(bytes32,string)", classicNode, "url"));
+
+        bytes32 extendedNode = registry.setSubnodeOwner(parentNode, keccak256("extended"), address(this));
+        ExtendedAddrResolverMock extended = new ExtendedAddrResolverMock(address(0xBEEF));
+        registry.setResolver(extendedNode, address(extended));
+        bytes memory extendedResult =
+            resolver.resolve(_dns1("extended"), abi.encodeWithSignature("addr(bytes32)", extendedNode));
+        assertEq(abi.decode(extendedResult, (address)), address(0xBEEF));
+    }
+
+    function testResolveRejectsMalformedForeignMismatchedAndUnsupportedQueries() public {
+        bytes32 node = registry.setSubnodeOwner(parentNode, keccak256("app"), address(this));
+
+        vm.expectRevert(MERAWalletENSResolver.InvalidDNSName.selector);
+        resolver.resolve(hex"03617070", abi.encodeWithSignature("addr(bytes32)", node));
+        vm.expectRevert(MERAWalletENSResolver.InvalidDNSName.selector);
+        resolver.resolve(hex"0061", abi.encodeWithSignature("addr(bytes32)", node));
+        vm.expectRevert(MERAWalletENSResolver.NameOutsideParent.selector);
+        resolver.resolve(_foreignDNS(), abi.encodeWithSignature("addr(bytes32)", node));
+        vm.expectRevert(MERAWalletENSResolver.InvalidResolveData.selector);
+        resolver.resolve(_dns1("app"), abi.encodeWithSignature("addr(bytes32)", bytes32(uint256(1))));
+        vm.expectRevert(MERAWalletENSResolver.UnsupportedResolverProfile.selector);
+        resolver.resolve(_dns1("app"), abi.encodeWithSignature("text(bytes32,string)", node, "url"));
+    }
+
+    function testResolveAcceptsFullByteLengthDNSLabel() public view {
+        bytes memory label = new bytes(64);
+        for (uint256 i = 0; i < label.length; ++i) {
+            label[i] = "a";
+        }
+        bytes32 node = _subnode(parentNode, keccak256(label));
+        bytes memory name = bytes.concat(
+            bytes1(uint8(label.length)), label, bytes1(uint8(10)), "walletmera", bytes1(uint8(3)), "eth", bytes1(0)
+        );
+        bytes memory result = resolver.resolve(name, abi.encodeWithSignature("addr(bytes32)", node));
+        assertEq(abi.decode(result, (address)), address(0));
+    }
+
+    function testResolverAddressAuthorizationAndMulticoinValidation() public {
+        bytes32 node = registry.setSubnodeOwner(parentNode, keccak256("app"), alice);
+        vm.prank(operator);
+        vm.expectRevert(MERAWalletENSResolver.UnauthorizedAddressUpdate.selector);
+        resolver.setAddr(node, address(0xBEEF));
+
+        vm.startPrank(alice);
+        vm.expectRevert(MERAWalletENSResolver.InvalidCoinType.selector);
+        resolver.setAddr(node, 501, abi.encodePacked(address(0xBEEF)));
+        vm.expectRevert(MERAWalletENSResolver.InvalidAddressBytes.selector);
+        resolver.setAddr(node, 60, hex"1234");
+        resolver.setAddr(node, 60, abi.encodePacked(address(0xBEEF)));
+        vm.stopPrank();
+        assertEq(resolver.addr(node), address(0xBEEF));
+    }
+
+    function testSatelliteRejectsENSWritesAndResolverAddressUpdates() public {
+        MERAWalletLoginRegistry satellite = new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Satellite, parentNode, address(0)
+        );
+        MERAWalletENSResolver satelliteResolver = new MERAWalletENSResolver(address(satellite));
+
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.CanonicalRegistryOnly.selector);
+        satellite.setApprovalForAll(operator, true);
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.CanonicalRegistryOnly.selector);
+        satellite.registerServiceDomain(keccak256("registry"), address(this), address(0), 0);
+        vm.expectRevert(MERAWalletENSResolver.CanonicalRegistryOnly.selector);
+        satelliteResolver.setAddr(bytes32(uint256(1)), address(0xBEEF));
+    }
+
+    function testSupportsRequiredENSInterfaces() public view {
+        assertTrue(resolver.supportsInterface(0x01ffc9a7));
+        assertTrue(resolver.supportsInterface(0x3b3b57de));
+        assertTrue(resolver.supportsInterface(0xf1cb7e06));
+        assertTrue(resolver.supportsInterface(0x9061b923));
+        assertFalse(resolver.supportsInterface(0xffffffff));
+    }
+
+    function _register(string memory login, address wallet) private {
+        bytes32 loginHash = keccak256(bytes(login));
+        bytes32 secret = keccak256(abi.encode(login, wallet));
+        bytes32 commitment =
+            registry.makeCommitment(login, loginHash, wallet, address(this), bytes32(0), secret, 0, keccak256(""), "");
+        registry.commit(commitment);
+        skip(60 seconds);
+
+        MERAWalletLoginRegistryTypes.RegistrationParams memory registration;
+        registration.login = login;
+        registration.walletId = loginHash;
+        registration.wallet = wallet;
+        registration.secret = secret;
+        registry.registerLogin{value: registry.priceOf(login)}(registration);
+    }
+
+    function _subnode(bytes32 node, bytes32 label) private pure returns (bytes32) {
+        return keccak256(abi.encodePacked(node, label));
+    }
+
+    function _dns1(string memory label) private pure returns (bytes memory) {
+        return bytes.concat(
+            bytes1(uint8(bytes(label).length)),
+            bytes(label),
+            bytes1(uint8(10)),
+            "walletmera",
+            bytes1(uint8(3)),
+            "eth",
+            bytes1(0)
+        );
+    }
+
+    function _dns2(string memory first, string memory second) private pure returns (bytes memory) {
+        return bytes.concat(
+            bytes1(uint8(bytes(first).length)),
+            bytes(first),
+            bytes1(uint8(bytes(second).length)),
+            bytes(second),
+            bytes1(uint8(10)),
+            "walletmera",
+            bytes1(uint8(3)),
+            "eth",
+            bytes1(0)
+        );
+    }
+
+    function _foreignDNS() private pure returns (bytes memory) {
+        return bytes.concat(bytes1(uint8(3)), "app", bytes1(uint8(7)), "example", bytes1(uint8(3)), "eth", bytes1(0));
+    }
+}

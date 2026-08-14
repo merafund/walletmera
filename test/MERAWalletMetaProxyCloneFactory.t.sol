@@ -11,6 +11,7 @@ import {IBaseMERAWalletErrors} from "../src/interfaces/IBaseMERAWalletErrors.sol
 import {IMERAWalletLoginRegistryErrors} from "../src/interfaces/IMERAWalletLoginRegistryErrors.sol";
 import {IMERAWalletLoginRegistryEvents} from "../src/interfaces/IMERAWalletLoginRegistryEvents.sol";
 import {MERAWalletLoginRegistryConstants} from "../src/constants/MERAWalletLoginRegistryConstants.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
 import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
 import {MERALoginSignatureVerifier} from "../src/MERALoginSignatureVerifier.sol";
 import {MERAWalletMetaProxyCloneFactory} from "../src/MERAWalletMetaProxyCloneFactory.sol";
@@ -55,7 +56,9 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
     function setUp() public {
         authorizer = vm.addr(authorizerPk);
         implementation = new BaseMERAWallet(address(1), address(2), address(3), address(0), address(0));
-        registry = new MERAWalletLoginRegistry(owner, MERAWalletLoginRegistryTypes.RegistryMode.Canonical);
+        registry = new MERAWalletLoginRegistry(
+            owner, MERAWalletLoginRegistryTypes.RegistryMode.Canonical, keccak256("walletmera.eth"), address(0)
+        );
         factory = new MERAWalletMetaProxyCloneFactory(address(implementation), address(registry), WALLET_NAMESPACE);
 
         vm.prank(owner);
@@ -67,7 +70,9 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
         internal
         returns (MERAWalletLoginRegistry reg, MERAWalletMetaProxyCloneFactory fac)
     {
-        reg = new MERAWalletLoginRegistry(owner, MERAWalletLoginRegistryTypes.RegistryMode.Satellite);
+        reg = new MERAWalletLoginRegistry(
+            owner, MERAWalletLoginRegistryTypes.RegistryMode.Satellite, keccak256("walletmera.eth"), address(0)
+        );
         fac = new MERAWalletMetaProxyCloneFactory(address(implementation), address(reg), WALLET_NAMESPACE);
         vm.prank(owner);
         reg.addFactory(address(fac));
@@ -194,8 +199,11 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
     {
         (reg, fac) = _satelliteRegistryAndFactory();
         verifier = new MERALoginSignatureVerifier(authorizer);
+        MERAWalletENSResolver ensResolver = new MERAWalletENSResolver(address(reg));
         vm.prank(owner);
         reg.setAuthorizationVerifier(address(verifier));
+        vm.prank(owner);
+        reg.setDefaultResolver(address(ensResolver));
     }
 
     function _deployAuthorizedSatelliteWallet(
@@ -1200,6 +1208,9 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
         address wallet = _deployAuthorizedSatelliteWallet(reg, fac, verifier, "abcdefghij", p);
 
         assertEq(reg.walletOf("abcdefghij"), wallet);
+        bytes32 node = reg.nodeOf("abcdefghij");
+        assertEq(reg.owner(node), wallet);
+        assertEq(MERAWalletENSResolver(reg.defaultResolver()).addr(node), wallet);
         assertEq(reg.priceOf("abc"), 0);
         assertEq(reg.priceOf("abcdefghij"), 0);
     }
@@ -1286,6 +1297,13 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
         assertEq(reg.walletOf("alice-next"), previousWallet);
         assertEq(reg.loginOf(previousWallet), "alice-next");
         assertEq(reg.loginOf(newWallet), "alice");
+        bytes32 oldLoginNode = reg.nodeOf("alice");
+        bytes32 newLoginNode = reg.nodeOf("alice-next");
+        MERAWalletENSResolver ensResolver = MERAWalletENSResolver(reg.defaultResolver());
+        assertEq(reg.owner(oldLoginNode), newWallet);
+        assertEq(reg.owner(newLoginNode), previousWallet);
+        assertEq(ensResolver.addr(oldLoginNode), newWallet);
+        assertEq(ensResolver.addr(newLoginNode), previousWallet);
         assertEq(reg.satelliteMigrationNonce(), 1);
     }
 
@@ -1568,8 +1586,12 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
     // WithdrawFailed: owner rejects ETH.
     function test_registry_withdrawEth_failedTransfer_reverts() public {
         NonPayableOwner nonPayable = new NonPayableOwner();
-        MERAWalletLoginRegistry reg =
-            new MERAWalletLoginRegistry(address(nonPayable), MERAWalletLoginRegistryTypes.RegistryMode.Canonical);
+        MERAWalletLoginRegistry reg = new MERAWalletLoginRegistry(
+            address(nonPayable),
+            MERAWalletLoginRegistryTypes.RegistryMode.Canonical,
+            keccak256("walletmera.eth"),
+            address(0)
+        );
         vm.deal(address(reg), 1 ether);
 
         vm.expectRevert(IMERAWalletLoginRegistryErrors.WithdrawFailed.selector);

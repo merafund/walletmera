@@ -33,7 +33,9 @@ contract MERAWalletLoginMerkleGuardianTest is Test {
     bytes32 internal loginRoot;
 
     function setUp() public {
-        registry = new MERAWalletLoginRegistry(owner, MERAWalletLoginRegistryTypes.RegistryMode.Canonical);
+        registry = new MERAWalletLoginRegistry(
+            owner, MERAWalletLoginRegistryTypes.RegistryMode.Canonical, keccak256("walletmera.eth"), address(0)
+        );
         vm.prank(owner);
         registry.addFactory(address(this));
 

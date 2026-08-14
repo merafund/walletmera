@@ -8,6 +8,7 @@ import {BaseMERAWallet} from "../src/BaseMERAWallet.sol";
 import {MERACrossChainDeployer} from "../src/MERACrossChainDeployer.sol";
 import {MERALoginSignatureVerifier} from "../src/MERALoginSignatureVerifier.sol";
 import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
 import {MERAWalletMetaProxyCloneFactory} from "../src/MERAWalletMetaProxyCloneFactory.sol";
 import {MERACrossChainDeploymentConstants} from "../src/constants/MERACrossChainDeploymentConstants.sol";
 import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
@@ -24,6 +25,7 @@ contract MERACrossChainDeployerTest is Test {
     struct StackAddresses {
         address implementation;
         address registry;
+        address ensResolver;
         address verifier;
         address factory;
         address wallet;
@@ -94,6 +96,7 @@ contract MERACrossChainDeployerTest is Test {
 
         assertEq(satellite.implementation, canonical.implementation);
         assertEq(satellite.registry, canonical.registry);
+        assertEq(satellite.ensResolver, canonical.ensResolver);
         assertEq(satellite.verifier, canonical.verifier);
         assertEq(satellite.factory, canonical.factory);
         assertEq(satellite.wallet, canonical.wallet);
@@ -117,18 +120,35 @@ contract MERACrossChainDeployerTest is Test {
     }
 
     function testChangedDeploymentArtifactsUseNewSaltsWithoutRotatingCompatibleImplementation() public {
-        bytes32 legacyRegistrySalt = keccak256("WalletMera.LoginRegistry.v2");
-        bytes32 legacyVerifierSalt = keccak256("WalletMera.LoginSignatureVerifier.v2");
-        bytes32 legacyFactorySalt = keccak256("WalletMera.MetaProxyCloneFactory.v2");
+        bytes32 legacyRegistrySalt = keccak256("WalletMera.LoginRegistry.v3");
+        bytes32 legacyFactorySalt = keccak256("WalletMera.MetaProxyCloneFactory.v3");
         bytes memory legacyInitCode =
             abi.encodePacked(type(CrossChainDeploymentTarget).creationCode, abi.encode(uint256(2)));
-        bytes memory upgradedVerifierInitCode =
-            abi.encodePacked(type(MERALoginSignatureVerifier).creationCode, abi.encode(authorizer));
-        bytes memory legacyVerifierInitCode = abi.encodePacked(
-            _withDifferentMetadata(type(MERALoginSignatureVerifier).creationCode), abi.encode(authorizer)
-        );
-        bytes32 legacyVerifierInitCodeHash = keccak256(legacyVerifierInitCode);
-        bytes32 upgradedVerifierInitCodeHash = keccak256(upgradedVerifierInitCode);
+
+        {
+            bytes32 legacyVerifierSalt = keccak256("WalletMera.LoginSignatureVerifier.v2");
+            bytes memory upgradedVerifierInitCode =
+                abi.encodePacked(type(MERALoginSignatureVerifier).creationCode, abi.encode(authorizer));
+            bytes memory legacyVerifierInitCode = abi.encodePacked(
+                _withDifferentMetadata(type(MERALoginSignatureVerifier).creationCode), abi.encode(authorizer)
+            );
+            bytes32 legacyVerifierInitCodeHash = keccak256(legacyVerifierInitCode);
+            bytes32 upgradedVerifierInitCodeHash = keccak256(upgradedVerifierInitCode);
+            address legacyVerifier = deployer.deploy(legacyVerifierSalt, legacyVerifierInitCode);
+            address upgradedVerifier =
+                deployer.deploy(MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT, upgradedVerifierInitCode);
+
+            assertNotEq(upgradedVerifier, legacyVerifier);
+            assertNotEq(legacyVerifierInitCodeHash, upgradedVerifierInitCodeHash);
+            assertEq(MERALoginSignatureVerifier(legacyVerifier).AUTHORIZER(), authorizer);
+            assertEq(MERALoginSignatureVerifier(upgradedVerifier).AUTHORIZER(), authorizer);
+            assertEq(deployer.initCodeHashBySalt(legacyVerifierSalt), legacyVerifierInitCodeHash);
+            assertEq(
+                deployer.initCodeHashBySalt(MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT),
+                upgradedVerifierInitCodeHash
+            );
+            assertEq(deployer.predict(MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT), upgradedVerifier);
+        }
 
         address implementation = deployer.deploy(
             MERACrossChainDeploymentConstants.WALLET_IMPLEMENTATION_SALT,
@@ -137,17 +157,23 @@ contract MERACrossChainDeployerTest is Test {
                 abi.encode(address(1), address(2), address(3), address(0), address(0))
             )
         );
-        address legacyVerifier = deployer.deploy(legacyVerifierSalt, legacyVerifierInitCode);
-        address upgradedVerifier =
-            deployer.deploy(MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT, upgradedVerifierInitCode);
         address legacyRegistry = deployer.deploy(legacyRegistrySalt, legacyInitCode);
         address legacyFactory = deployer.deploy(legacyFactorySalt, legacyInitCode);
         address upgradedRegistry = deployer.deploy(
             MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT,
             abi.encodePacked(
                 type(MERAWalletLoginRegistry).creationCode,
-                abi.encode(address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical)
+                abi.encode(
+                    address(this),
+                    MERAWalletLoginRegistryTypes.RegistryMode.Canonical,
+                    keccak256("walletmera.eth"),
+                    address(0)
+                )
             )
+        );
+        address ensResolver = deployer.deploy(
+            MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT,
+            abi.encodePacked(type(MERAWalletENSResolver).creationCode, abi.encode(upgradedRegistry))
         );
         address upgradedFactory = deployer.deploy(
             MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT,
@@ -158,21 +184,13 @@ contract MERACrossChainDeployerTest is Test {
         );
 
         assertNotEq(upgradedRegistry, legacyRegistry);
-        assertNotEq(upgradedVerifier, legacyVerifier);
         assertNotEq(upgradedFactory, legacyFactory);
-        assertNotEq(legacyVerifierInitCodeHash, upgradedVerifierInitCodeHash);
-        assertEq(MERALoginSignatureVerifier(legacyVerifier).AUTHORIZER(), authorizer);
-        assertEq(MERALoginSignatureVerifier(upgradedVerifier).AUTHORIZER(), authorizer);
-        assertEq(deployer.initCodeHashBySalt(legacyVerifierSalt), legacyVerifierInitCodeHash);
-        assertEq(
-            deployer.initCodeHashBySalt(MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT),
-            upgradedVerifierInitCodeHash
-        );
         assertEq(deployer.predict(MERACrossChainDeploymentConstants.WALLET_IMPLEMENTATION_SALT), implementation);
-        assertEq(deployer.predict(MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT), upgradedVerifier);
-        assertEq(MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT, keccak256("WalletMera.LoginRegistry.v3"));
+        assertEq(deployer.predict(MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT), ensResolver);
+        assertEq(MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT, keccak256("WalletMera.LoginRegistry.v4"));
+        assertEq(MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT, keccak256("WalletMera.ENSResolver.v1"));
         assertEq(
-            MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT, keccak256("WalletMera.MetaProxyCloneFactory.v3")
+            MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT, keccak256("WalletMera.MetaProxyCloneFactory.v4")
         );
         assertEq(
             MERACrossChainDeploymentConstants.WALLET_IMPLEMENTATION_SALT, keccak256("WalletMera.BaseMERAWallet.v2")
@@ -245,7 +263,14 @@ contract MERACrossChainDeployerTest is Test {
         );
         stack.registry = deployer.deploy(
             MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT,
-            abi.encodePacked(type(MERAWalletLoginRegistry).creationCode, abi.encode(address(this), mode))
+            abi.encodePacked(
+                type(MERAWalletLoginRegistry).creationCode,
+                abi.encode(address(this), mode, keccak256("walletmera.eth"), address(0))
+            )
+        );
+        stack.ensResolver = deployer.deploy(
+            MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT,
+            abi.encodePacked(type(MERAWalletENSResolver).creationCode, abi.encode(stack.registry))
         );
         stack.verifier = deployer.deploy(
             MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT,
