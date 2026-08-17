@@ -128,6 +128,26 @@ contract SetupMERAENSParentTest is Test {
         assertEq(ensRegistry.resolver(PARENT_NODE), address(meraResolver));
     }
 
+    function testConfiguresPendingMigrationParentBeforeTimelockedActivation() public {
+        bytes32 nextParent = keccak256("walletmera-next.eth");
+        loginRegistry.proposeParentNode(nextParent);
+        ensRegistry.seedOwner(nextParent, OWNER);
+
+        setupScript.configure(IENSRegistry(address(ensRegistry)), nextParent, address(meraResolver), address(0), OWNER);
+
+        assertEq(ensRegistry.resolver(nextParent), address(meraResolver));
+        assertEq(loginRegistry.parentNode(), PARENT_NODE);
+    }
+
+    function testRejectsParentThatIsNeitherSupportedNorPending() public {
+        bytes32 unknownParent = keccak256("unknown.eth");
+        ensRegistry.seedOwner(unknownParent, OWNER);
+        vm.expectRevert(SetupMERAENSParent.ResolverParentMismatch.selector);
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), unknownParent, address(meraResolver), address(0), OWNER
+        );
+    }
+
     function testRejectsUnauthorizedOrUnownedUnwrappedParent() public {
         ensRegistry.seedOwner(PARENT_NODE, OWNER);
         vm.expectRevert(abi.encodeWithSelector(SetupMERAENSParent.UnauthorizedParentManager.selector, OWNER, OPERATOR));

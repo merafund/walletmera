@@ -11,8 +11,32 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function authorizationVerifier() external view returns (address);
     /// @notice Operating mode selected permanently at registry deployment.
     function REGISTRY_MODE() external view returns (MERAWalletLoginRegistryTypes.RegistryMode);
-    /// @notice ENS namehash of the externally owned parent namespace.
-    function PARENT_NODE() external view returns (bytes32);
+    /// @notice Required delay before a canonical ENS parent operation can execute.
+    function PARENT_NODE_CHANGE_DELAY() external view returns (uint256);
+    /// @notice ENS namehash of the current active parent namespace.
+    function parentNode() external view returns (bytes32);
+    /// @notice Current parent namespace epoch; starts at one and increments on every activation.
+    function parentEpoch() external view returns (uint256);
+    /// @notice Shared ordered nonce for canonical and satellite parent changes.
+    function parentNodeChangeNonce() external view returns (uint256);
+    /// @notice Lifecycle status of a known parent namespace.
+    function parentNodeStatus(bytes32 node) external view returns (MERAWalletLoginRegistryTypes.ParentNodeStatus);
+    /// @notice Activation epoch of a known parent namespace.
+    function parentNodeActivationEpoch(bytes32 node) external view returns (uint256);
+    /// @notice Final active epoch of a retired parent; zero while active or unsupported.
+    function parentNodeRetirementEpoch(bytes32 node) external view returns (uint256);
+    /// @notice Canonical parent epoch assigned to a registered login.
+    function loginRegistrationEpoch(bytes32 loginHash) external view returns (uint256);
+    /// @notice Pending canonical parent operation.
+    function pendingParentNodeChange()
+        external
+        view
+        returns (
+            MERAWalletLoginRegistryTypes.ParentNodeChangeKind kind,
+            bytes32 node,
+            bool enabled,
+            uint64 executeAfter
+        );
     /// @notice Resolver assigned automatically to newly registered login and service nodes.
     function defaultResolver() external view returns (address);
     /// @notice Restricted operator allowed to create direct service nodes under the parent.
@@ -60,6 +84,14 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function setServiceOperator(address newOperator) external;
     /// @notice Authorizes or revokes one direct label for the restricted service operator.
     function setServiceLabelAllowed(bytes32 label, bool allowed) external;
+    /// @notice Schedules activation of a fresh ENS parent after the fixed delay.
+    function proposeParentNode(bytes32 newParentNode) external;
+    /// @notice Schedules enabling or disabling an already retired ENS parent.
+    function proposeLegacyParentNodeStatus(bytes32 legacyParentNode, bool enabled) external;
+    /// @notice Cancels the single pending canonical parent operation.
+    function cancelParentNodeChange() external;
+    /// @notice Executes the pending canonical parent operation after its fixed delay.
+    function executeParentNodeChange() external;
     /// @notice Sets the base paid-login price.
     function setBaseLoginPrice(uint256 newBaseLoginPrice) external;
     /// @notice Sets the short-login price multiplier.
@@ -75,7 +107,7 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     /// @notice Sets the caller wallet's referrer login once.
     function setReferrer(string calldata referrerLogin) external;
 
-    /// @notice Creates an unused direct service node below {PARENT_NODE}.
+    /// @notice Creates an unused direct service node below {parentNode}.
     function registerServiceDomain(bytes32 label, address nodeOwner, address target, uint64 nodeTTL)
         external
         returns (bytes32 node);
@@ -84,6 +116,24 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function applyAuthorizedLoginMigration(
         string calldata oldLogin,
         string calldata newLogin,
+        uint256 deadline,
+        bytes calldata authorization
+    ) external;
+
+    /// @notice Applies an authorizer-approved canonical parent activation on a satellite registry.
+    function applyAuthorizedParentNodeMigration(
+        bytes32 previousParentNode,
+        bytes32 newParentNode,
+        uint256 newParentEpoch,
+        uint256 deadline,
+        bytes calldata authorization
+    ) external;
+
+    /// @notice Applies an authorizer-approved canonical legacy-parent status update on a satellite registry.
+    function applyAuthorizedLegacyParentNodeStatus(
+        bytes32 legacyParentNode,
+        bool enabled,
+        uint256 expectedParentEpoch,
         uint256 deadline,
         bytes calldata authorization
     ) external;
@@ -106,6 +156,20 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function validateLogin(string calldata login) external pure returns (bytes32);
     /// @notice Returns the ENS node assigned to a normalized login.
     function nodeOf(string calldata login) external view returns (bytes32);
+    /// @notice Returns the ENS node for `login` below a known parent, including disabled history.
+    function nodeOfAtParent(bytes32 targetParentNode, string calldata login) external view returns (bytes32);
+    /// @notice Returns whether the parent currently accepts ENS resolution.
+    function isSupportedParentNode(bytes32 targetParentNode) external view returns (bool);
+    /// @notice Returns whether a login is valid below an active or legacy parent.
+    function isLoginEligibleAtParent(bytes32 targetParentNode, bytes32 loginHash) external view returns (bool);
+    /// @notice Materializes a virtual active/legacy login node without changing its children.
+    function syncLoginNode(bytes32 targetParentNode, string calldata login) external returns (bytes32 node);
+    /// @notice Materializes several virtual login nodes below one active/legacy parent.
+    function syncLoginNodes(bytes32 targetParentNode, string[] calldata logins)
+        external
+        returns (bytes32[] memory nodes);
+    /// @notice Returns the login hash represented by a materialized ENS node.
+    function loginHashByNode(bytes32 node) external view returns (bytes32 loginHash);
     /// @notice Returns whether `node` is protected as a registered login node.
     function isLoginNode(bytes32 node) external view returns (bool);
 

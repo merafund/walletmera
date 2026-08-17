@@ -201,16 +201,16 @@ contract MERACrossChainDeployerTest is Test {
         assertNotEq(upgradedFactory, legacyFactory);
         assertEq(deployer.predict(MERACrossChainDeploymentConstants.WALLET_IMPLEMENTATION_SALT), implementation);
         assertEq(deployer.predict(MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT), ensResolver);
-        assertEq(MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT, keccak256("WalletMera.LoginRegistry.v4"));
-        assertEq(MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT, keccak256("WalletMera.ENSResolver.v1"));
+        assertEq(MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT, keccak256("WalletMera.LoginRegistry.v5"));
+        assertEq(MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT, keccak256("WalletMera.ENSResolver.v2"));
         assertEq(
-            MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT, keccak256("WalletMera.MetaProxyCloneFactory.v4")
+            MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT, keccak256("WalletMera.MetaProxyCloneFactory.v5")
         );
         assertEq(
             MERACrossChainDeploymentConstants.WALLET_IMPLEMENTATION_SALT, keccak256("WalletMera.BaseMERAWallet.v2")
         );
         assertEq(
-            MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT, keccak256("WalletMera.LoginSignatureVerifier.v3")
+            MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT, keccak256("WalletMera.LoginSignatureVerifier.v4")
         );
         assertEq(MERACrossChainDeploymentConstants.MAINNET_WALLET_NAMESPACE, keccak256("WalletMera.Account.mainnet.v2"));
         assertEq(MERACrossChainDeploymentConstants.TESTNET_WALLET_NAMESPACE, keccak256("WalletMera.Account.testnet.v2"));
@@ -260,6 +260,7 @@ contract MERACrossChainDeployerTest is Test {
         address rotatedServiceOperator = address(0x515E);
         address rotatedParentOwner = address(0xE115);
         bytes32 parentNode = keccak256("walletmera.eth");
+        bytes32 migratedParentNode = keccak256("walletmera-next.eth");
         SingletonCreate2FactoryMock singletonFactory = new SingletonCreate2FactoryMock();
         vm.etch(MERAWalletConstants.DETERMINISTIC_CREATE2_DEPLOYER, address(singletonFactory).code);
         vm.setEnv("PRIVATE_KEY", vm.toString(deployerPrivateKey));
@@ -278,7 +279,11 @@ contract MERACrossChainDeployerTest is Test {
         registry.setServiceOperator(rotatedServiceOperator);
         registry.setDefaultResolver(address(replacement));
         registry.setOwner(parentNode, rotatedParentOwner);
+        registry.proposeParentNode(migratedParentNode);
         vm.stopPrank();
+        skip(registry.PARENT_NODE_CHANGE_DELAY());
+        vm.prank(governance);
+        registry.executeParentNodeChange();
 
         (, MERAWalletLoginRegistry rerunRegistry,,, MERAWalletENSResolver rerunDeterministicResolver) = script.run();
         assertEq(address(rerunRegistry), address(registry));
@@ -286,6 +291,8 @@ contract MERACrossChainDeployerTest is Test {
         assertEq(registry.serviceOperator(), rotatedServiceOperator);
         assertEq(registry.defaultResolver(), address(replacement));
         assertEq(registry.owner(parentNode), rotatedParentOwner);
+        assertEq(registry.parentNode(), migratedParentNode);
+        assertEq(registry.parentNodeActivationEpoch(parentNode), 1);
     }
 
     function _withDifferentMetadata(bytes memory creationCode) private pure returns (bytes memory) {

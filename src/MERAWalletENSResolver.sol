@@ -10,6 +10,15 @@ import {MERAWalletLoginRegistryTypes} from "./types/MERAWalletLoginRegistryTypes
 /// @title MERAWalletENSResolver
 /// @notice ENSIP-10 wildcard resolver for WalletMera login, service and user-created subdomains.
 contract MERAWalletENSResolver is IMERAENSResolver {
+    struct NameResolution {
+        bytes32 node;
+        address configuredResolver;
+        bool resolverIsExact;
+        bytes32 parentNode;
+        uint256 labelsAboveParent;
+        bool parentBlocked;
+    }
+
     bytes4 private constant _LEGACY_ADDR_INTERFACE_ID = 0x3b3b57de;
     bytes4 private constant _MULTICOIN_ADDR_INTERFACE_ID = 0xf1cb7e06;
     bytes4 private constant _EXTENDED_RESOLVER_INTERFACE_ID = 0x9061b923;
@@ -76,7 +85,8 @@ contract MERAWalletENSResolver is IMERAENSResolver {
 
     /// @inheritdoc IMERAENSResolver
     function resolve(bytes calldata name, bytes calldata data) external view override returns (bytes memory) {
-        (bytes32 node, address configuredResolver, bool resolverIsExact) = _validatedNamehash(name);
+        (bytes32 node, address configuredResolver, bool resolverIsExact, bytes32 directLoginHash) =
+            _validatedNamehash(name);
         bytes4 selector = _validatedRequestedNode(data, node);
         if (configuredResolver != address(0) && configuredResolver != address(this)) {
             return _resolveVia(configuredResolver, name, data, resolverIsExact);
@@ -85,13 +95,21 @@ contract MERAWalletENSResolver is IMERAENSResolver {
         _validateLocalQuery(selector, data.length);
 
         if (selector == _LEGACY_ADDR_INTERFACE_ID) {
+            if (directLoginHash != bytes32(0)) {
+                return abi.encode(LOGIN_REGISTRY.walletByLoginHash(directLoginHash));
+            }
             return abi.encode(_addressOf(node));
         }
         uint256 coinType;
         assembly ("memory-safe") {
             coinType := calldataload(add(data.offset, 36))
         }
-        bytes memory resolvedAddress = _coinAddressOf(node, coinType);
+        bytes memory resolvedAddress;
+        if (directLoginHash != bytes32(0) && coinType == _ETH_COIN_TYPE) {
+            resolvedAddress = abi.encodePacked(LOGIN_REGISTRY.walletByLoginHash(directLoginHash));
+        } else {
+            resolvedAddress = _coinAddressOf(node, coinType);
+        }
         return abi.encode(resolvedAddress);
     }
 
@@ -151,8 +169,24 @@ contract MERAWalletENSResolver is IMERAENSResolver {
     function _validatedNamehash(bytes calldata name)
         private
         view
-        returns (bytes32 node, address configuredResolver, bool resolverIsExact)
+        returns (bytes32 node, address configuredResolver, bool resolverIsExact, bytes32 directLoginHash)
     {
+        bytes32[] memory labelHashes = _dnsLabelHashes(name);
+        NameResolution memory resolution = _matchName(labelHashes);
+        require(!resolution.parentBlocked && resolution.parentNode != bytes32(0), NameOutsideParent());
+
+        node = resolution.node;
+        configuredResolver = resolution.configuredResolver;
+        resolverIsExact = resolution.resolverIsExact;
+        if (
+            resolution.labelsAboveParent == 1
+                && LOGIN_REGISTRY.isLoginEligibleAtParent(resolution.parentNode, labelHashes[0])
+        ) {
+            directLoginHash = labelHashes[0];
+        }
+    }
+
+    function _dnsLabelHashes(bytes calldata name) private pure returns (bytes32[] memory labelHashes) {
         uint256 labelsCount;
         uint256 offset;
         uint256 nameLength = name.length;
@@ -172,7 +206,7 @@ contract MERAWalletENSResolver is IMERAENSResolver {
         }
         require(labelsCount != 0, InvalidDNSName());
 
-        bytes32[] memory labelHashes = new bytes32[](labelsCount);
+        labelHashes = new bytes32[](labelsCount);
         offset = 0;
         for (uint256 i = 0; i < labelsCount; ++i) {
             uint256 labelLength = uint8(name[offset]);
@@ -180,21 +214,30 @@ contract MERAWalletENSResolver is IMERAENSResolver {
             labelHashes[i] = keccak256(name[offset:offset + labelLength]);
             offset += labelLength;
         }
+    }
 
-        bytes32 parentNode = LOGIN_REGISTRY.PARENT_NODE();
-        bool belowParent;
-        for (uint256 i = labelsCount; i != 0; --i) {
-            node = keccak256(abi.encodePacked(node, labelHashes[i - 1]));
-            if (node == parentNode) {
-                belowParent = true;
-            }
-            address candidate = LOGIN_REGISTRY.resolver(node);
-            if (candidate != address(0)) {
-                configuredResolver = candidate;
-                resolverIsExact = i == 1;
+    function _matchName(bytes32[] memory labelHashes) private view returns (NameResolution memory resolution) {
+        (, bytes32 pendingParentNode,,) = LOGIN_REGISTRY.pendingParentNodeChange();
+        for (uint256 i = labelHashes.length; i != 0; --i) {
+            resolution.node = keccak256(abi.encodePacked(resolution.node, labelHashes[i - 1]));
+            MERAWalletLoginRegistryTypes.ParentNodeStatus status = LOGIN_REGISTRY.parentNodeStatus(resolution.node);
+            bool knownParent = status != MERAWalletLoginRegistryTypes.ParentNodeStatus.Unsupported
+                || resolution.node == pendingParentNode;
+            if (knownParent) {
+                resolution.parentBlocked = !LOGIN_REGISTRY.isSupportedParentNode(resolution.node);
+                resolution.parentNode = resolution.parentBlocked ? bytes32(0) : resolution.node;
+                resolution.labelsAboveParent = i - 1;
+                resolution.configuredResolver =
+                    resolution.parentBlocked ? address(0) : LOGIN_REGISTRY.resolver(resolution.node);
+                resolution.resolverIsExact = !resolution.parentBlocked && i == 1;
+            } else if (resolution.parentNode != bytes32(0)) {
+                address candidate = LOGIN_REGISTRY.resolver(resolution.node);
+                if (candidate != address(0)) {
+                    resolution.configuredResolver = candidate;
+                    resolution.resolverIsExact = i == 1;
+                }
             }
         }
-        require(belowParent, NameOutsideParent());
     }
 
     function _validatedRequestedNode(bytes calldata data, bytes32 node) private pure returns (bytes4 selector) {

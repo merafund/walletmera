@@ -192,11 +192,31 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
         MERAWalletTypes.WalletInitParams memory p,
         uint256 deadline
     ) internal view returns (bytes memory) {
+        return _signAuthorizationAtEpoch(reg, fac, verifier, login, wallet, p, reg.parentEpoch(), deadline);
+    }
+
+    function _signAuthorizationAtEpoch(
+        MERAWalletLoginRegistry reg,
+        MERAWalletMetaProxyCloneFactory fac,
+        MERALoginSignatureVerifier verifier,
+        string memory login,
+        address wallet,
+        MERAWalletTypes.WalletInitParams memory p,
+        uint256 registrationEpoch,
+        uint256 deadline
+    ) internal view returns (bytes memory) {
         bytes32 digest = verifier.hashAuthorization(
-            address(reg), address(fac), keccak256(bytes(login)), _walletId(login), wallet, _initParamsHash(p), deadline
+            address(reg),
+            address(fac),
+            keccak256(bytes(login)),
+            _walletId(login),
+            wallet,
+            _initParamsHash(p),
+            registrationEpoch,
+            deadline
         );
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(authorizerPk, digest);
-        return abi.encodePacked(r, s, v);
+        return abi.encodePacked(registrationEpoch, r, s, v);
     }
 
     function _configuredSatelliteRegistryAndFactory()
@@ -241,6 +261,41 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
             reg.walletByLoginHash(oldLoginHash),
             reg.walletByLoginHash(newLoginHash),
             reg.satelliteMigrationNonce(),
+            deadline
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(authorizerPk, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    function _signParentNodeMigrationAuthorization(
+        MERAWalletLoginRegistry reg,
+        MERALoginSignatureVerifier verifier,
+        bytes32 previousParentNode,
+        bytes32 newParentNode,
+        uint256 newParentEpoch,
+        uint256 deadline
+    ) internal view returns (bytes memory) {
+        bytes32 digest = verifier.hashParentNodeMigrationAuthorization(
+            address(reg), previousParentNode, newParentNode, newParentEpoch, reg.parentNodeChangeNonce(), deadline
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(authorizerPk, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    function _signParentNodeStatusAuthorization(
+        MERAWalletLoginRegistry reg,
+        MERALoginSignatureVerifier verifier,
+        bytes32 targetParentNode,
+        bool enabled,
+        uint256 deadline
+    ) internal view returns (bytes memory) {
+        bytes32 digest = verifier.hashParentNodeStatusAuthorization(
+            address(reg),
+            reg.parentNode(),
+            targetParentNode,
+            enabled,
+            reg.parentEpoch(),
+            reg.parentNodeChangeNonce(),
             deadline
         );
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(authorizerPk, digest);
@@ -1194,6 +1249,150 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
 
         assertEq(uint256(registry.REGISTRY_MODE()), uint256(MERAWalletLoginRegistryTypes.RegistryMode.Canonical));
         assertEq(uint256(satellite.REGISTRY_MODE()), uint256(MERAWalletLoginRegistryTypes.RegistryMode.Satellite));
+    }
+
+    function test_satellite_applies_signed_parent_migration_and_legacy_status_in_nonce_order() public {
+        (MERAWalletLoginRegistry reg,, MERALoginSignatureVerifier verifier) = _configuredSatelliteRegistryAndFactory();
+        bytes32 previousParent = reg.parentNode();
+        bytes32 nextParent = keccak256("walletmera-next.eth");
+        uint256 deadline = block.timestamp + 15 minutes;
+        bytes memory migrationAuthorization =
+            _signParentNodeMigrationAuthorization(reg, verifier, previousParent, nextParent, 2, deadline);
+
+        reg.applyAuthorizedParentNodeMigration(previousParent, nextParent, 2, deadline, migrationAuthorization);
+
+        assertEq(reg.parentNode(), nextParent);
+        assertEq(reg.parentEpoch(), 2);
+        assertEq(reg.parentNodeChangeNonce(), 1);
+        assertEq(reg.parentNodeRetirementEpoch(previousParent), 1);
+        assertEq(
+            uint256(reg.parentNodeStatus(previousParent)), uint256(MERAWalletLoginRegistryTypes.ParentNodeStatus.Legacy)
+        );
+        assertEq(
+            uint256(reg.parentNodeStatus(nextParent)), uint256(MERAWalletLoginRegistryTypes.ParentNodeStatus.Active)
+        );
+
+        bytes memory statusAuthorization =
+            _signParentNodeStatusAuthorization(reg, verifier, previousParent, false, deadline);
+        reg.applyAuthorizedLegacyParentNodeStatus(previousParent, false, 2, deadline, statusAuthorization);
+        assertFalse(reg.isSupportedParentNode(previousParent));
+        assertEq(reg.parentNodeChangeNonce(), 2);
+    }
+
+    function test_satellite_parent_status_authorization_binds_current_parent() public {
+        (MERAWalletLoginRegistry reg,, MERALoginSignatureVerifier verifier) = _configuredSatelliteRegistryAndFactory();
+        bytes32 parentA = reg.parentNode();
+        bytes32 parentB = keccak256("walletmera-b.eth");
+        uint256 deadline = block.timestamp + 15 minutes;
+        bytes memory migrationAuthorization =
+            _signParentNodeMigrationAuthorization(reg, verifier, parentA, parentB, 2, deadline);
+        reg.applyAuthorizedParentNodeMigration(parentA, parentB, 2, deadline, migrationAuthorization);
+
+        bytes32 digest = verifier.hashParentNodeStatusAuthorization(
+            address(reg), parentA, parentA, false, reg.parentEpoch(), reg.parentNodeChangeNonce(), deadline
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(authorizerPk, digest);
+
+        vm.expectRevert(MERALoginSignatureVerifier.InvalidAuthorization.selector);
+        reg.applyAuthorizedLegacyParentNodeStatus(parentA, false, 2, deadline, abi.encodePacked(r, s, v));
+    }
+
+    function test_satellite_accepts_old_epoch_registration_after_parent_migration() public {
+        (MERAWalletLoginRegistry reg, MERAWalletMetaProxyCloneFactory fac, MERALoginSignatureVerifier verifier) =
+            _configuredSatelliteRegistryAndFactory();
+        MERAWalletTypes.WalletInitParams memory p = _params();
+        string memory login = "late-epoch";
+        address predicted = fac.predictWallet(_walletId(login));
+        uint256 deadline = block.timestamp + 15 minutes;
+        bytes memory registrationAuthorization =
+            _signAuthorizationAtEpoch(reg, fac, verifier, login, predicted, p, 1, deadline);
+
+        bytes32 previousParent = reg.parentNode();
+        bytes32 nextParent = keccak256("walletmera-next.eth");
+        bytes memory migrationAuthorization =
+            _signParentNodeMigrationAuthorization(reg, verifier, previousParent, nextParent, 2, deadline);
+        reg.applyAuthorizedParentNodeMigration(previousParent, nextParent, 2, deadline, migrationAuthorization);
+
+        address wallet = fac.deployWallet(login, _walletId(login), p, secret, deadline, registrationAuthorization, "");
+
+        bytes32 loginHash = keccak256(bytes(login));
+        assertEq(wallet, predicted);
+        assertEq(reg.loginRegistrationEpoch(loginHash), 1);
+        assertTrue(reg.isLoginEligibleAtParent(previousParent, loginHash));
+        assertTrue(reg.isLoginEligibleAtParent(nextParent, loginHash));
+        bytes32 oldAlias = reg.syncLoginNode(previousParent, login);
+        assertEq(reg.owner(oldAlias), wallet);
+    }
+
+    function test_satellite_rejects_future_registration_epoch() public {
+        (MERAWalletLoginRegistry reg, MERAWalletMetaProxyCloneFactory fac, MERALoginSignatureVerifier verifier) =
+            _configuredSatelliteRegistryAndFactory();
+        MERAWalletTypes.WalletInitParams memory p = _params();
+        string memory login = "future-epoch";
+        address predicted = fac.predictWallet(_walletId(login));
+        uint256 deadline = block.timestamp + 15 minutes;
+        bytes memory authorization = _signAuthorizationAtEpoch(reg, fac, verifier, login, predicted, p, 2, deadline);
+
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.InvalidParentEpoch.selector);
+        fac.deployWallet(login, _walletId(login), p, secret, deadline, authorization, "");
+    }
+
+    function test_satellite_parent_authorization_rejects_wrong_chain_expiry_and_stale_nonce() public {
+        (MERAWalletLoginRegistry reg,, MERALoginSignatureVerifier verifier) = _configuredSatelliteRegistryAndFactory();
+        bytes32 parentA = reg.parentNode();
+        bytes32 parentB = keccak256("walletmera-b.eth");
+        uint256 deadline = block.timestamp + 15 minutes;
+        bytes memory authorization = _signParentNodeMigrationAuthorization(reg, verifier, parentA, parentB, 2, deadline);
+
+        bytes32 wrongRegistryDigest = verifier.hashParentNodeMigrationAuthorization(
+            address(0xBEEF), parentA, parentB, 2, reg.parentNodeChangeNonce(), deadline
+        );
+        (uint8 wrongRegistryV, bytes32 wrongRegistryR, bytes32 wrongRegistryS) =
+            vm.sign(authorizerPk, wrongRegistryDigest);
+        vm.expectRevert(MERALoginSignatureVerifier.InvalidAuthorization.selector);
+        reg.applyAuthorizedParentNodeMigration(
+            parentA, parentB, 2, deadline, abi.encodePacked(wrongRegistryR, wrongRegistryS, wrongRegistryV)
+        );
+
+        bytes32 wrongParent = keccak256("walletmera-wrong.eth");
+        vm.expectRevert(MERALoginSignatureVerifier.InvalidAuthorization.selector);
+        reg.applyAuthorizedParentNodeMigration(parentA, wrongParent, 2, deadline, authorization);
+
+        vm.chainId(block.chainid + 1);
+        vm.expectRevert(MERALoginSignatureVerifier.InvalidAuthorization.selector);
+        reg.applyAuthorizedParentNodeMigration(parentA, parentB, 2, deadline, authorization);
+        vm.chainId(block.chainid - 1);
+
+        vm.warp(deadline + 1);
+        vm.expectRevert(MERALoginSignatureVerifier.AuthorizationExpired.selector);
+        reg.applyAuthorizedParentNodeMigration(parentA, parentB, 2, deadline, authorization);
+        deadline = deadline + 1 hours;
+        authorization = _signParentNodeMigrationAuthorization(reg, verifier, parentA, parentB, 2, deadline);
+        reg.applyAuthorizedParentNodeMigration(parentA, parentB, 2, deadline, authorization);
+
+        bytes32 parentC = keccak256("walletmera-c.eth");
+        bytes memory staleMigration =
+            _signParentNodeMigrationAuthorization(reg, verifier, parentB, parentC, 3, deadline);
+        bytes memory disableA = _signParentNodeStatusAuthorization(reg, verifier, parentA, false, deadline);
+        reg.applyAuthorizedLegacyParentNodeStatus(parentA, false, 2, deadline, disableA);
+        vm.expectRevert(MERALoginSignatureVerifier.InvalidAuthorization.selector);
+        reg.applyAuthorizedParentNodeMigration(parentB, parentC, 3, deadline, staleMigration);
+
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ParentNodeAuthorizationStale.selector);
+        reg.applyAuthorizedParentNodeMigration(parentA, parentC, 3, deadline, "");
+    }
+
+    function test_parent_change_entrypoints_are_mode_restricted() public {
+        (MERAWalletLoginRegistry satellite,,) = _configuredSatelliteRegistryAndFactory();
+        vm.prank(owner);
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.CanonicalRegistryOnly.selector);
+        satellite.proposeParentNode(keccak256("new.eth"));
+
+        bytes32 currentParent = registry.parentNode();
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.SatelliteRegistryOnly.selector);
+        registry.applyAuthorizedParentNodeMigration(
+            currentParent, keccak256("new.eth"), 2, block.timestamp + 1 hours, ""
+        );
     }
 
     function test_satellite_mode_requires_authorization_for_long_login() public {

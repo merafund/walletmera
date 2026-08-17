@@ -263,8 +263,8 @@ contract DeployMERAWalletStack is Script {
             RegistryModeMismatch(deployment.registryMode, deployment.registry.REGISTRY_MODE())
         );
         require(
-            deployment.registry.PARENT_NODE() == deployment.parentNode,
-            RegistryParentNodeMismatch(deployment.parentNode, deployment.registry.PARENT_NODE())
+            deployment.registry.parentNodeActivationEpoch(deployment.parentNode) == 1,
+            RegistryParentNodeMismatch(deployment.parentNode, deployment.registry.parentNode())
         );
         address activeVerifier = deployment.registry.authorizationVerifier();
         require(
@@ -320,7 +320,7 @@ contract DeployMERAWalletStack is Script {
             CrossChainDeployerOwnerMismatch(expectedOwner, crossChainDeployer.owner())
         );
         require(registry.owner() == expectedOwner, RegistryOwnerMismatch(expectedOwner, registry.owner()));
-        require(registry.owner(registry.PARENT_NODE()) != address(0), RegistryOwnerMismatch(expectedOwner, address(0)));
+        require(registry.owner(registry.parentNode()) != address(0), RegistryOwnerMismatch(expectedOwner, address(0)));
     }
 
     function _logDeployment(DeploymentState memory deployment) private pure {

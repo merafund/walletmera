@@ -11,6 +11,29 @@ library MERAWalletLoginRegistryTypes {
         Satellite
     }
 
+    /// @notice Lifecycle of an ENS parent namespace known to the registry.
+    enum ParentNodeStatus {
+        Unsupported,
+        Active,
+        Legacy,
+        Disabled
+    }
+
+    /// @notice Timelocked canonical parent change kind.
+    enum ParentNodeChangeKind {
+        None,
+        Activate,
+        SetLegacyStatus
+    }
+
+    /// @notice Single pending canonical parent operation.
+    struct PendingParentNodeChange {
+        ParentNodeChangeKind kind;
+        bytes32 node;
+        bool enabled;
+        uint64 executeAfter;
+    }
+
     /// @notice Untrusted inputs supplied by an allowed factory when registering a wallet.
     /// @dev The registry derives the factory from `msg.sender`, payment from `msg.value`, and hashes from these fields.
     struct RegistrationParams {
@@ -81,6 +104,29 @@ library MERAWalletLoginRegistryTypes {
         /// @notice Authorization expiry timestamp.
         uint256 deadline;
         /// @notice Opaque authorization payload consumed by the verifier.
+        bytes authorization;
+    }
+
+    /// @notice Inputs passed to the verifier when a satellite activates a canonical ENS parent migration.
+    struct ParentNodeMigrationValidationParams {
+        address registry;
+        bytes32 previousParentNode;
+        bytes32 newParentNode;
+        uint256 newParentEpoch;
+        uint256 nonce;
+        uint256 deadline;
+        bytes authorization;
+    }
+
+    /// @notice Inputs passed to the verifier when a satellite changes a legacy parent status.
+    struct ParentNodeStatusValidationParams {
+        address registry;
+        bytes32 currentParentNode;
+        bytes32 parentNode;
+        bool enabled;
+        uint256 parentEpoch;
+        uint256 nonce;
+        uint256 deadline;
         bytes authorization;
     }
 }

@@ -83,4 +83,24 @@ interface IMERAWalletLoginRegistryErrors {
     error ServiceLabelNotAllowed();
     /// @notice A service target requires the configured WalletMera resolver.
     error DefaultResolverNotSet();
+    /// @notice Another timelocked parent operation is already pending.
+    error ParentNodeChangeAlreadyPending();
+    /// @notice No timelocked parent operation is pending.
+    error ParentNodeChangeNotPending();
+    /// @notice The pending parent operation has not reached its execution time.
+    error ParentNodeChangeNotReady();
+    /// @notice The requested parent lifecycle transition is invalid.
+    error InvalidParentNodeStatus();
+    /// @notice The parent is not enabled for active or legacy resolution.
+    error ParentNodeNotSupported();
+    /// @notice The login did not exist while the requested legacy parent was active.
+    error ParentNodeLoginNotEligible();
+    /// @notice A parent previously used by this registry cannot become active again.
+    error ParentNodeAlreadyUsed();
+    /// @notice Direct subnode writes are allowed only below the active parent.
+    error ParentNodeDirectWritesDisabled();
+    /// @notice The parent epoch supplied by a registration or migration is invalid.
+    error InvalidParentEpoch();
+    /// @notice The signed parent update no longer matches the satellite state.
+    error ParentNodeAuthorizationStale();
 }

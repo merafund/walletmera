@@ -83,7 +83,15 @@ contract SetupMERAENSParent is Script {
         require(resolver.supportsInterface(type(IMERAENSResolverHooks).interfaceId), ResolverMissingHooks());
         IMERAWalletLoginRegistry loginRegistry = resolver.LOGIN_REGISTRY();
         require(address(loginRegistry).code.length != 0, ResolverRegistryMismatch());
-        require(loginRegistry.PARENT_NODE() == parentNode, ResolverParentMismatch());
+        bool supported = loginRegistry.isSupportedParentNode(parentNode);
+        if (!supported) {
+            (MERAWalletLoginRegistryTypes.ParentNodeChangeKind kind, bytes32 pendingNode,,) =
+                loginRegistry.pendingParentNodeChange();
+            require(
+                kind == MERAWalletLoginRegistryTypes.ParentNodeChangeKind.Activate && pendingNode == parentNode,
+                ResolverParentMismatch()
+            );
+        }
         require(
             loginRegistry.REGISTRY_MODE() == MERAWalletLoginRegistryTypes.RegistryMode.Canonical, ResolverNotCanonical()
         );
