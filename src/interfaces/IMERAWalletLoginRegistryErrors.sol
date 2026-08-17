@@ -79,6 +79,8 @@ interface IMERAWalletLoginRegistryErrors {
     error NodeAlreadyExists();
     /// @notice Caller is not the registry owner or the restricted service operator.
     error UnauthorizedServiceOperator();
+    /// @notice The service operator was not authorized to consume this direct label.
+    error ServiceLabelNotAllowed();
     /// @notice A service target requires the configured WalletMera resolver.
     error DefaultResolverNotSet();
 }

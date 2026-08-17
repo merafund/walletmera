@@ -12,6 +12,7 @@ import {MERAWalletMetaProxyCloneFactory} from "../src/MERAWalletMetaProxyCloneFa
 import {MERACrossChainDeploymentConstants} from "../src/constants/MERACrossChainDeploymentConstants.sol";
 import {MERAWalletConstants} from "../src/constants/MERAWalletConstants.sol";
 import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
+import {IMERAENSResolverHooks} from "../src/interfaces/ens/IMERAENSResolverHooks.sol";
 
 /// @notice Deterministically deploys and configures the complete canonical cross-chain WalletMera stack.
 contract DeployMERAWalletStack is Script {
@@ -31,8 +32,8 @@ contract DeployMERAWalletStack is Script {
     error FactoryRegistryMismatch(address expected, address actual);
     error FactoryWalletNamespaceMismatch(bytes32 expected, bytes32 actual);
     error RegistryParentNodeMismatch(bytes32 expected, bytes32 actual);
-    error RegistryServiceOperatorMismatch(address expected, address actual);
-    error RegistryResolverMismatch(address expected, address actual);
+    error RegistryResolverInvalid(address resolver);
+    error RegistryVerifierInvalid(address verifier);
     error ResolverRegistryMismatch(address expected, address actual);
 
     struct DeploymentState {
@@ -112,6 +113,18 @@ contract DeployMERAWalletStack is Script {
             deployment.crossChainDeployer, deployment.implementation, deployment.registry, deployment.walletNamespace
         );
 
+        if (deployment.registry.authorizationVerifier() == address(0)) {
+            if (deployment.registry.owner() == deployment.deployer) {
+                deployment.registry.setAuthorizationVerifier(address(deployment.verifier));
+            }
+        }
+        if (deployment.registry.defaultResolver() == address(0)) {
+            require(
+                deployment.registry.owner() == deployment.deployer,
+                RegistryOwnerMismatch(deployment.deployer, deployment.registry.owner())
+            );
+            deployment.registry.setDefaultResolver(address(deployment.ensResolver));
+        }
         if (!deployment.registry.isFactory(address(deployment.factory))) {
             require(
                 deployment.registry.owner() == deployment.deployer,
@@ -119,22 +132,11 @@ contract DeployMERAWalletStack is Script {
             );
             deployment.registry.addFactory(address(deployment.factory));
         }
-        if (deployment.registry.authorizationVerifier() != address(deployment.verifier)) {
-            require(
-                deployment.registry.owner() == deployment.deployer,
-                RegistryOwnerMismatch(deployment.deployer, deployment.registry.owner())
-            );
-            deployment.registry.setAuthorizationVerifier(address(deployment.verifier));
-        }
-        if (deployment.registry.defaultResolver() != address(deployment.ensResolver)) {
-            require(
-                deployment.registry.owner() == deployment.deployer,
-                RegistryOwnerMismatch(deployment.deployer, deployment.registry.owner())
-            );
-            deployment.registry.setDefaultResolver(address(deployment.ensResolver));
-        }
         _validateStack(deployment);
         if (deployment.governance != deployment.deployer) {
+            if (deployment.registry.owner(deployment.parentNode) == deployment.deployer) {
+                deployment.registry.setOwner(deployment.parentNode, deployment.governance);
+            }
             if (deployment.registry.owner() == deployment.deployer) {
                 deployment.registry.transferOwnership(deployment.governance);
             }
@@ -264,13 +266,18 @@ contract DeployMERAWalletStack is Script {
             deployment.registry.PARENT_NODE() == deployment.parentNode,
             RegistryParentNodeMismatch(deployment.parentNode, deployment.registry.PARENT_NODE())
         );
+        address activeVerifier = deployment.registry.authorizationVerifier();
         require(
-            deployment.registry.serviceOperator() == deployment.serviceOperator,
-            RegistryServiceOperatorMismatch(deployment.serviceOperator, deployment.registry.serviceOperator())
+            activeVerifier == address(0) || activeVerifier.code.length != 0, RegistryVerifierInvalid(activeVerifier)
         );
+        address activeResolver = deployment.registry.defaultResolver();
+        require(activeResolver.code.length != 0, RegistryResolverInvalid(activeResolver));
+        MERAWalletENSResolver configuredResolver = MERAWalletENSResolver(activeResolver);
         require(
-            deployment.registry.defaultResolver() == address(deployment.ensResolver),
-            RegistryResolverMismatch(address(deployment.ensResolver), deployment.registry.defaultResolver())
+            address(configuredResolver.LOGIN_REGISTRY()) == address(deployment.registry)
+                && configuredResolver.supportsInterface(0x9061b923)
+                && configuredResolver.supportsInterface(type(IMERAENSResolverHooks).interfaceId),
+            RegistryResolverInvalid(activeResolver)
         );
         require(
             address(deployment.ensResolver.LOGIN_REGISTRY()) == address(deployment.registry),
@@ -313,6 +320,7 @@ contract DeployMERAWalletStack is Script {
             CrossChainDeployerOwnerMismatch(expectedOwner, crossChainDeployer.owner())
         );
         require(registry.owner() == expectedOwner, RegistryOwnerMismatch(expectedOwner, registry.owner()));
+        require(registry.owner(registry.PARENT_NODE()) != address(0), RegistryOwnerMismatch(expectedOwner, address(0)));
     }
 
     function _logDeployment(DeploymentState memory deployment) private pure {

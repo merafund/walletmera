@@ -4,6 +4,21 @@ pragma solidity 0.8.34;
 import {Test} from "forge-std/Test.sol";
 import {IENSRegistry} from "../src/interfaces/ens/IENSRegistry.sol";
 import {SetupMERAENSParent} from "../script/SetupMERAENSParent.s.sol";
+import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
+import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
+
+contract HooklessSetupResolverMock {
+    MERAWalletLoginRegistry public immutable LOGIN_REGISTRY;
+
+    constructor(MERAWalletLoginRegistry registry_) {
+        LOGIN_REGISTRY = registry_;
+    }
+
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == 0x9061b923;
+    }
+}
 
 contract ENSRegistrySetupMock {
     mapping(bytes32 node => address owner) internal _owners;
@@ -32,10 +47,14 @@ contract ENSRegistrySetupMock {
 }
 
 contract ENSNameWrapperSetupMock {
+    ENSRegistrySetupMock internal immutable _registry;
     mapping(uint256 tokenId => address owner) internal _owners;
     mapping(address owner => mapping(address operator => bool approved)) internal _approvals;
-    mapping(bytes32 node => address approved) internal _nodeApprovals;
     mapping(bytes32 node => address resolver) public resolver;
+
+    constructor(ENSRegistrySetupMock registry_) {
+        _registry = registry_;
+    }
 
     function seedOwner(bytes32 node, address owner_) external {
         _owners[uint256(node)] = owner_;
@@ -43,10 +62,6 @@ contract ENSNameWrapperSetupMock {
 
     function setApprovalForAll(address owner_, address operator, bool approved) external {
         _approvals[owner_][operator] = approved;
-    }
-
-    function approve(bytes32 node, address operator) external {
-        _nodeApprovals[node] = operator;
     }
 
     function ownerOf(uint256 tokenId) external view returns (address) {
@@ -59,11 +74,12 @@ contract ENSNameWrapperSetupMock {
 
     function canModifyName(bytes32 node, address operator) external view returns (bool) {
         address nodeOwner = _owners[uint256(node)];
-        return operator == nodeOwner || _approvals[nodeOwner][operator] || _nodeApprovals[node] == operator;
+        return operator == nodeOwner || _approvals[nodeOwner][operator];
     }
 
     function setResolver(bytes32 node, address resolver_) external {
         resolver[node] = resolver_;
+        _registry.setResolver(node, resolver_);
     }
 }
 
@@ -83,62 +99,114 @@ contract SetupMERAENSParentTest is Test {
     bytes32 internal constant PARENT_NODE = keccak256("walletmera.eth");
     address internal constant OWNER = address(0xA11CE);
     address internal constant OPERATOR = address(0x0B);
-    address internal constant RESOLVER = address(0xBEEF);
-
     SetupMERAENSParentHarness internal setupScript;
     ENSRegistrySetupMock internal ensRegistry;
     ENSNameWrapperSetupMock internal nameWrapper;
+    MERAWalletLoginRegistry internal loginRegistry;
+    MERAWalletENSResolver internal meraResolver;
 
     function setUp() public {
         setupScript = new SetupMERAENSParentHarness();
         ensRegistry = new ENSRegistrySetupMock();
-        nameWrapper = new ENSNameWrapperSetupMock();
+        nameWrapper = new ENSNameWrapperSetupMock(ensRegistry);
+        loginRegistry = new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical, PARENT_NODE, address(0)
+        );
+        meraResolver = new MERAWalletENSResolver(address(loginRegistry));
+        loginRegistry.setDefaultResolver(address(meraResolver));
     }
 
     function testConfiguresUnwrappedParentForOwnerAndApprovedOperator() public {
         ensRegistry.seedOwner(PARENT_NODE, OWNER);
-        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, RESOLVER, address(0), OWNER);
-        assertEq(ensRegistry.resolver(PARENT_NODE), RESOLVER);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(0), OWNER);
+        assertEq(ensRegistry.resolver(PARENT_NODE), address(meraResolver));
 
         ensRegistry.setApprovalForAll(OWNER, OPERATOR, true);
-        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(0xCAFE), address(0), OPERATOR);
-        assertEq(ensRegistry.resolver(PARENT_NODE), address(0xCAFE));
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(0), OPERATOR
+        );
+        assertEq(ensRegistry.resolver(PARENT_NODE), address(meraResolver));
     }
 
     function testRejectsUnauthorizedOrUnownedUnwrappedParent() public {
         ensRegistry.seedOwner(PARENT_NODE, OWNER);
         vm.expectRevert(abi.encodeWithSelector(SetupMERAENSParent.UnauthorizedParentManager.selector, OWNER, OPERATOR));
-        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, RESOLVER, address(0), OPERATOR);
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(0), OPERATOR
+        );
 
         ensRegistry.seedOwner(PARENT_NODE, address(0));
         vm.expectRevert(SetupMERAENSParent.NameWrapperRequired.selector);
-        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, RESOLVER, address(0), OWNER);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(0), OWNER);
     }
 
     function testConfiguresWrappedParentForOwnerAndApprovedOperator() public {
         ensRegistry.seedOwner(PARENT_NODE, address(nameWrapper));
         nameWrapper.seedOwner(PARENT_NODE, OWNER);
-        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, RESOLVER, address(nameWrapper), OWNER);
-        assertEq(nameWrapper.resolver(PARENT_NODE), RESOLVER);
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(nameWrapper), OWNER
+        );
+        assertEq(nameWrapper.resolver(PARENT_NODE), address(meraResolver));
 
         nameWrapper.setApprovalForAll(OWNER, OPERATOR, true);
         setupScript.configure(
-            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(0xCAFE), address(nameWrapper), OPERATOR
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(nameWrapper), OPERATOR
         );
-        assertEq(nameWrapper.resolver(PARENT_NODE), address(0xCAFE));
+        assertEq(nameWrapper.resolver(PARENT_NODE), address(meraResolver));
 
         nameWrapper.setApprovalForAll(OWNER, OPERATOR, false);
-        nameWrapper.approve(PARENT_NODE, OPERATOR);
+        vm.expectRevert(abi.encodeWithSelector(SetupMERAENSParent.UnauthorizedParentManager.selector, OWNER, OPERATOR));
         setupScript.configure(
-            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(0xD00D), address(nameWrapper), OPERATOR
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(nameWrapper), OPERATOR
         );
-        assertEq(nameWrapper.resolver(PARENT_NODE), address(0xD00D));
     }
 
     function testRejectsUnauthorizedWrappedParentManager() public {
         ensRegistry.seedOwner(PARENT_NODE, address(nameWrapper));
         nameWrapper.seedOwner(PARENT_NODE, OWNER);
         vm.expectRevert(abi.encodeWithSelector(SetupMERAENSParent.UnauthorizedParentManager.selector, OWNER, OPERATOR));
-        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, RESOLVER, address(nameWrapper), OPERATOR);
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(nameWrapper), OPERATOR
+        );
+    }
+
+    function testRejectsResolverForWrongRegistryOrParent() public {
+        ensRegistry.seedOwner(PARENT_NODE, OWNER);
+        MERAWalletLoginRegistry wrong = new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical, keccak256("wrong.eth"), address(0)
+        );
+        MERAWalletENSResolver wrongResolver = new MERAWalletENSResolver(address(wrong));
+        wrong.setDefaultResolver(address(wrongResolver));
+        vm.expectRevert(SetupMERAENSParent.ResolverParentMismatch.selector);
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(wrongResolver), address(0), OWNER
+        );
+
+        vm.expectRevert(SetupMERAENSParent.InvalidAddress.selector);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(0xBEEF), address(0), OWNER);
+    }
+
+    function testRejectsSatelliteOrNonDefaultResolver() public {
+        ensRegistry.seedOwner(PARENT_NODE, OWNER);
+        MERAWalletLoginRegistry satellite = new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Satellite, PARENT_NODE, address(0)
+        );
+        MERAWalletENSResolver satelliteResolver = new MERAWalletENSResolver(address(satellite));
+        satellite.setDefaultResolver(address(satelliteResolver));
+        vm.expectRevert(SetupMERAENSParent.ResolverNotCanonical.selector);
+        setupScript.configure(
+            IENSRegistry(address(ensRegistry)), PARENT_NODE, address(satelliteResolver), address(0), OWNER
+        );
+
+        MERAWalletENSResolver replacement = new MERAWalletENSResolver(address(loginRegistry));
+        vm.expectRevert(SetupMERAENSParent.ResolverNotDefault.selector);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(replacement), address(0), OWNER);
+    }
+
+    function testRejectsENSIP10ResolverWithoutRegistryHooks() public {
+        ensRegistry.seedOwner(PARENT_NODE, OWNER);
+        HooklessSetupResolverMock hookless = new HooklessSetupResolverMock(loginRegistry);
+        vm.expectRevert(SetupMERAENSParent.ResolverMissingHooks.selector);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(hookless), address(0), OWNER);
     }
 }

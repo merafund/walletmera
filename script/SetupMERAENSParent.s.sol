@@ -3,6 +3,14 @@ pragma solidity 0.8.34;
 
 import {Script, console2} from "forge-std/Script.sol";
 import {IENSRegistry} from "../src/interfaces/ens/IENSRegistry.sol";
+import {IMERAWalletLoginRegistry} from "../src/interfaces/IMERAWalletLoginRegistry.sol";
+import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
+import {IMERAENSResolverHooks} from "../src/interfaces/ens/IMERAENSResolverHooks.sol";
+
+interface IMERAENSResolverConfiguration {
+    function LOGIN_REGISTRY() external view returns (IMERAWalletLoginRegistry);
+    function supportsInterface(bytes4 interfaceId) external view returns (bool);
+}
 
 interface IENSNameWrapper {
     function ownerOf(uint256 tokenId) external view returns (address);
@@ -16,6 +24,13 @@ contract SetupMERAENSParent is Script {
     error InvalidParentNode();
     error NameWrapperRequired();
     error UnauthorizedParentManager(address manager, address caller);
+    error ResolverRegistryMismatch();
+    error ResolverParentMismatch();
+    error ResolverNotCanonical();
+    error ResolverNotDefault();
+    error ResolverNotENSIP10();
+    error ResolverMissingHooks();
+    error ResolverSetupFailed();
 
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -27,7 +42,6 @@ contract SetupMERAENSParent is Script {
 
         require(address(ensRegistry).code.length != 0 && meraResolver.code.length != 0, InvalidAddress());
         require(parentNode != bytes32(0), InvalidParentNode());
-
         vm.startBroadcast(deployerPrivateKey);
         _configure(ensRegistry, parentNode, meraResolver, nameWrapperAddress, deployer);
         vm.stopBroadcast();
@@ -44,6 +58,7 @@ contract SetupMERAENSParent is Script {
         address nameWrapperAddress,
         address deployer
     ) internal {
+        _validateResolver(parentNode, meraResolver);
         address registryOwner = ensRegistry.owner(parentNode);
         if (registryOwner == nameWrapperAddress && nameWrapperAddress != address(0)) {
             IENSNameWrapper nameWrapper = IENSNameWrapper(nameWrapperAddress);
@@ -58,5 +73,20 @@ contract SetupMERAENSParent is Script {
             );
             ensRegistry.setResolver(parentNode, meraResolver);
         }
+        require(ensRegistry.resolver(parentNode) == meraResolver, ResolverSetupFailed());
+    }
+
+    function _validateResolver(bytes32 parentNode, address meraResolver) internal view {
+        require(meraResolver.code.length != 0, InvalidAddress());
+        IMERAENSResolverConfiguration resolver = IMERAENSResolverConfiguration(meraResolver);
+        require(resolver.supportsInterface(0x9061b923), ResolverNotENSIP10());
+        require(resolver.supportsInterface(type(IMERAENSResolverHooks).interfaceId), ResolverMissingHooks());
+        IMERAWalletLoginRegistry loginRegistry = resolver.LOGIN_REGISTRY();
+        require(address(loginRegistry).code.length != 0, ResolverRegistryMismatch());
+        require(loginRegistry.PARENT_NODE() == parentNode, ResolverParentMismatch());
+        require(
+            loginRegistry.REGISTRY_MODE() == MERAWalletLoginRegistryTypes.RegistryMode.Canonical, ResolverNotCanonical()
+        );
+        require(loginRegistry.defaultResolver() == meraResolver, ResolverNotDefault());
     }
 }

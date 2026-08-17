@@ -59,8 +59,11 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
         registry = new MERAWalletLoginRegistry(
             owner, MERAWalletLoginRegistryTypes.RegistryMode.Canonical, keccak256("walletmera.eth"), address(0)
         );
+        MERAWalletENSResolver ensResolver = new MERAWalletENSResolver(address(registry));
         factory = new MERAWalletMetaProxyCloneFactory(address(implementation), address(registry), WALLET_NAMESPACE);
 
+        vm.prank(owner);
+        registry.setDefaultResolver(address(ensResolver));
         vm.prank(owner);
         registry.addFactory(address(factory));
     }
@@ -74,6 +77,9 @@ contract MERAWalletMetaProxyCloneFactoryTest is Test {
             owner, MERAWalletLoginRegistryTypes.RegistryMode.Satellite, keccak256("walletmera.eth"), address(0)
         );
         fac = new MERAWalletMetaProxyCloneFactory(address(implementation), address(reg), WALLET_NAMESPACE);
+        MERAWalletENSResolver ensResolver = new MERAWalletENSResolver(address(reg));
+        vm.prank(owner);
+        reg.setDefaultResolver(address(ensResolver));
         vm.prank(owner);
         reg.addFactory(address(fac));
     }

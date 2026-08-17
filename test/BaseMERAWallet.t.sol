@@ -8,6 +8,7 @@ import {IBaseMERAWalletErrors} from "../src/interfaces/IBaseMERAWalletErrors.sol
 import {MERAWalletConstants} from "../src/constants/MERAWalletConstants.sol";
 import {MERAWalletLoginRegistryConstants} from "../src/constants/MERAWalletLoginRegistryConstants.sol";
 import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
 import {MERAWalletTypes} from "../src/types/MERAWalletTypes.sol";
 import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
 import {MERAWalletUniswapV2OracleSlippageChecker} from "../src/checkers/MERAWalletUniswapV2OracleSlippageChecker.sol";
@@ -3436,6 +3437,7 @@ contract BaseMERAWalletTest is Test {
         MERAWalletLoginRegistry registry = new MERAWalletLoginRegistry(
             address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical, keccak256("walletmera.eth"), address(0)
         );
+        registry.setDefaultResolver(address(new MERAWalletENSResolver(address(registry))));
         registry.addFactory(address(this));
 
         BaseMERAWallet newWallet = new BaseMERAWallet(primary, backup, emergency, address(0), address(0));

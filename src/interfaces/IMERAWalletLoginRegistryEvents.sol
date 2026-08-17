@@ -63,6 +63,8 @@ interface IMERAWalletLoginRegistryEvents {
     event DefaultResolverUpdated(address indexed previousResolver, address indexed newResolver);
     /// @notice Emitted when the restricted direct-service-node operator changes.
     event ServiceOperatorUpdated(address indexed previousOperator, address indexed newOperator);
+    /// @notice Emitted when governance changes the service operator's one-shot label allowlist.
+    event ServiceLabelAllowed(bytes32 indexed label, bool allowed);
     /// @notice Emitted when governance or the service operator creates a direct service node.
     event ServiceDomainRegistered(
         bytes32 indexed node, bytes32 indexed label, address indexed nodeOwner, address target

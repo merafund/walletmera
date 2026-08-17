@@ -10,6 +10,7 @@ import {IMERAWalletLoginRegistry} from "./interfaces/IMERAWalletLoginRegistry.so
 import {IMERAWalletLoginRegistryErrors} from "./interfaces/IMERAWalletLoginRegistryErrors.sol";
 import {IMERAWalletLoginRegistryEvents} from "./interfaces/IMERAWalletLoginRegistryEvents.sol";
 import {IMERAENSResolver} from "./interfaces/ens/IMERAENSResolver.sol";
+import {IMERAENSResolverHooks} from "./interfaces/ens/IMERAENSResolverHooks.sol";
 import {IENSRegistry} from "./interfaces/ens/IENSRegistry.sol";
 
 /// @title MERAWalletLoginRegistry
@@ -62,6 +63,8 @@ contract MERAWalletLoginRegistry is
     mapping(bytes32 node => ENSRecord record) private _ensRecords;
     mapping(address nodeOwner => mapping(address operator => bool approved)) private _ensOperatorApprovals;
     mapping(bytes32 node => bool registeredLogin) private _loginNodes;
+    /// @inheritdoc IMERAWalletLoginRegistry
+    mapping(bytes32 label => bool allowed) public override isServiceLabelAllowed;
 
     /// @notice Base paid-login price.
     uint256 public override baseLoginPrice = MERAWalletLoginRegistryConstants.DEFAULT_BASE_LOGIN_PRICE;
@@ -93,6 +96,7 @@ contract MERAWalletLoginRegistry is
         REGISTRY_MODE = registryMode;
         PARENT_NODE = parentNode;
         serviceOperator = initialServiceOperator;
+        _ensRecords[parentNode].owner = initialOwner;
     }
 
     /// @inheritdoc IMERAWalletLoginRegistry
@@ -114,9 +118,7 @@ contract MERAWalletLoginRegistry is
 
     /// @inheritdoc IMERAWalletLoginRegistry
     function setDefaultResolver(address newResolver) external override onlyOwner {
-        if (newResolver != address(0)) {
-            require(newResolver.code.length != 0, InvalidAddress());
-        }
+        require(_isCompatibleResolver(newResolver), InvalidAddress());
         address previousResolver = defaultResolver;
         defaultResolver = newResolver;
         emit DefaultResolverUpdated(previousResolver, newResolver);
@@ -127,6 +129,12 @@ contract MERAWalletLoginRegistry is
         address previousOperator = serviceOperator;
         serviceOperator = newOperator;
         emit ServiceOperatorUpdated(previousOperator, newOperator);
+    }
+
+    /// @inheritdoc IMERAWalletLoginRegistry
+    function setServiceLabelAllowed(bytes32 label, bool allowed) external override onlyOwner onlyCanonical {
+        isServiceLabelAllowed[label] = allowed;
+        emit ServiceLabelAllowed(label, allowed);
     }
 
     /// @inheritdoc IMERAWalletLoginRegistry
@@ -167,14 +175,14 @@ contract MERAWalletLoginRegistry is
 
     /// @inheritdoc IENSRegistry
     function owner(bytes32 node) public view override returns (address) {
-        if (node == PARENT_NODE) {
-            return Ownable.owner();
-        }
         return _ensRecords[node].owner;
     }
 
     /// @inheritdoc IENSRegistry
     function resolver(bytes32 node) external view override returns (address) {
+        if (_loginNodes[node]) {
+            return defaultResolver;
+        }
         return _ensRecords[node].resolver;
     }
 
@@ -273,18 +281,19 @@ contract MERAWalletLoginRegistry is
         returns (bytes32 node)
     {
         require(msg.sender == Ownable.owner() || msg.sender == serviceOperator, UnauthorizedServiceOperator());
+        if (msg.sender == serviceOperator && msg.sender != Ownable.owner()) {
+            require(isServiceLabelAllowed[label], ServiceLabelNotAllowed());
+            delete isServiceLabelAllowed[label];
+            emit ServiceLabelAllowed(label, false);
+        }
         require(nodeOwner != address(0), InvalidAddress());
         node = _subnode(PARENT_NODE, label);
         require(owner(node) == address(0), NodeAlreadyExists());
 
         address nodeResolver = defaultResolver;
-        if (target != address(0)) {
-            require(nodeResolver != address(0), DefaultResolverNotSet());
-        }
+        require(nodeResolver != address(0), DefaultResolverNotSet());
         _ensRecords[node] = ENSRecord({owner: nodeOwner, resolver: nodeResolver, ttl: nodeTTL});
-        if (target != address(0)) {
-            IMERAENSResolver(nodeResolver).setAddrFromRegistry(node, target);
-        }
+        IMERAENSResolver(nodeResolver).setAddrFromRegistry(node, target);
 
         emit NewOwner(PARENT_NODE, label, nodeOwner);
         emit NewResolver(node, nodeResolver);
@@ -306,6 +315,8 @@ contract MERAWalletLoginRegistry is
         override
         onlyFactory
     {
+        address loginResolver = defaultResolver;
+        require(loginResolver != address(0), DefaultResolverNotSet());
         require(registration.wallet != address(0), InvalidAddress());
         bytes32 loginHash = _requireLoginHash(registration.login);
         bool isSatellite = REGISTRY_MODE == MERAWalletLoginRegistryTypes.RegistryMode.Satellite;
@@ -342,13 +353,14 @@ contract MERAWalletLoginRegistry is
         referrerLoginHashByLoginHash[loginHash] = referrerLoginHash;
         _loginByHash[loginHash] = registration.login;
         _loginNodes[loginNode] = true;
-        _ensRecords[loginNode] = ENSRecord({owner: registration.wallet, resolver: defaultResolver, ttl: uint64(0)});
+        _ensRecords[loginNode] = ENSRecord({owner: registration.wallet, resolver: loginResolver, ttl: uint64(0)});
 
         emit LoginRegistered(loginHash, registration.login, registration.wallet, msg.sender);
         emit WalletIdentityRegistered(registration.walletId, registration.wallet);
         emit LoginReferralRecorded(loginHash, referrerLoginHash, registration.referrerLogin);
         emit NewOwner(PARENT_NODE, loginHash, registration.wallet);
-        emit NewResolver(loginNode, defaultResolver);
+        emit NewResolver(loginNode, loginResolver);
+        IMERAENSResolver(loginResolver).syncLoginAddrFromRegistry(loginNode);
     }
 
     function _validateSatelliteRegistration(
@@ -671,12 +683,23 @@ contract MERAWalletLoginRegistry is
     }
 
     function _setNodeOwner(bytes32 node, address newOwner) private {
-        if (node == PARENT_NODE) {
-            _transferOwnership(newOwner);
-        } else {
-            _ensRecords[node].owner = newOwner;
-        }
+        _ensRecords[node].owner = newOwner;
         emit Transfer(node, newOwner);
+    }
+
+    function _isCompatibleResolver(address candidate) private view returns (bool) {
+        if (candidate.code.length == 0) return false;
+        (bool registryOk, bytes memory registryData) = candidate.staticcall(abi.encodeWithSignature("LOGIN_REGISTRY()"));
+        if (!registryOk || registryData.length < 32 || abi.decode(registryData, (address)) != address(this)) {
+            return false;
+        }
+        (bool interfaceOk, bytes memory interfaceData) =
+            candidate.staticcall(abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x9061b923)));
+        if (!interfaceOk || interfaceData.length < 32 || !abi.decode(interfaceData, (bool))) return false;
+        (interfaceOk, interfaceData) = candidate.staticcall(
+            abi.encodeWithSignature("supportsInterface(bytes4)", type(IMERAENSResolverHooks).interfaceId)
+        );
+        return interfaceOk && interfaceData.length >= 32 && abi.decode(interfaceData, (bool));
     }
 
     function _subnode(bytes32 node, bytes32 label) private pure returns (bytes32) {
@@ -722,6 +745,9 @@ contract MERAWalletLoginRegistry is
         emit LoginTransferred(newLoginHash, newLogin, newWallet, previousWallet);
         emit Transfer(oldLoginNode, newWallet);
         emit Transfer(newLoginNode, previousWallet);
+        address loginResolver = defaultResolver;
+        IMERAENSResolver(loginResolver).syncLoginAddrFromRegistry(oldLoginNode);
+        IMERAENSResolver(loginResolver).syncLoginAddrFromRegistry(newLoginNode);
     }
 
     /// @dev Ensures both wallets share the same guardian and emergency roles before login migration.

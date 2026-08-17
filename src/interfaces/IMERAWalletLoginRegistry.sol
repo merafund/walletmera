@@ -17,6 +17,8 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function defaultResolver() external view returns (address);
     /// @notice Restricted operator allowed to create direct service nodes under the parent.
     function serviceOperator() external view returns (address);
+    /// @notice Returns whether the service operator may consume a direct label once.
+    function isServiceLabelAllowed(bytes32 label) external view returns (bool);
     /// @notice Returns whether `factory` may register logins.
     function isFactory(address factory) external view returns (bool allowed);
     /// @dev Zero means absent; otherwise value is `committedAt + 1` for the matching commitment.
@@ -56,6 +58,8 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function setDefaultResolver(address newResolver) external;
     /// @notice Replaces or revokes the restricted service-domain operator.
     function setServiceOperator(address newOperator) external;
+    /// @notice Authorizes or revokes one direct label for the restricted service operator.
+    function setServiceLabelAllowed(bytes32 label, bool allowed) external;
     /// @notice Sets the base paid-login price.
     function setBaseLoginPrice(uint256 newBaseLoginPrice) external;
     /// @notice Sets the short-login price multiplier.
