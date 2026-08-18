@@ -69,4 +69,42 @@ interface IMERAWalletLoginRegistryErrors {
     error SatelliteRegistryOnly();
     /// @notice Referral data is canonical metadata and cannot be written on a satellite registry.
     error SatelliteReferralNotAllowed();
+    /// @notice ENS parent namehash cannot be zero.
+    error InvalidParentNode();
+    /// @notice Caller is neither the node owner nor an approved ENS operator.
+    error UnauthorizedNodeOperation();
+    /// @notice Registered login nodes can only move through the login migration flow.
+    error ProtectedLoginNode();
+    /// @notice The requested ENS node already has an owner.
+    error NodeAlreadyExists();
+    /// @notice A released ENS node still has historical descendants and cannot be reassigned.
+    error NodeHasSubnodeHistory();
+    /// @notice Parent resolver records are controlled by the registry default resolver.
+    error ProtectedParentNode();
+    /// @notice Caller is not the registry owner or the restricted service operator.
+    error UnauthorizedServiceOperator();
+    /// @notice The service operator was not authorized to consume this direct label.
+    error ServiceLabelNotAllowed();
+    /// @notice A service target requires the configured WalletMera resolver.
+    error DefaultResolverNotSet();
+    /// @notice Another timelocked parent operation is already pending.
+    error ParentNodeChangeAlreadyPending();
+    /// @notice No timelocked parent operation is pending.
+    error ParentNodeChangeNotPending();
+    /// @notice The pending parent operation has not reached its execution time.
+    error ParentNodeChangeNotReady();
+    /// @notice The requested parent lifecycle transition is invalid.
+    error InvalidParentNodeStatus();
+    /// @notice The parent is not enabled for active or legacy resolution.
+    error ParentNodeNotSupported();
+    /// @notice The login did not exist while the requested legacy parent was active.
+    error ParentNodeLoginNotEligible();
+    /// @notice A parent previously used by this registry cannot become active again.
+    error ParentNodeAlreadyUsed();
+    /// @notice Direct subnode writes are allowed only below the active parent.
+    error ParentNodeDirectWritesDisabled();
+    /// @notice The parent epoch supplied by a registration or migration is invalid.
+    error InvalidParentEpoch();
+    /// @notice The signed parent update no longer matches the satellite state.
+    error ParentNodeAuthorizationStale();
 }

@@ -4,6 +4,12 @@ include .env
 export PRIVATE_KEY
 export WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS
 export WALLET_MERA_GOVERNANCE_ADDRESS
+export WALLET_MERA_INITIAL_ENS_PARENT_NODE
+export WALLET_MERA_ENS_PARENT_NODE
+export WALLET_MERA_SERVICE_OPERATOR_ADDRESS
+export WALLET_MERA_ENS_RESOLVER_ADDRESS
+export ENS_REGISTRY_ADDRESS
+export ENS_NAME_WRAPPER_ADDRESS
 export RPC_URL_ETHEREUM
 export RPC_URL_POLYGON
 export RPC_URL_AMOY
@@ -21,10 +27,12 @@ BSCSCAN_API_KEY ?= $(ETHERSCAN_API_KEY)
 FORGE ?= forge
 SCRIPT := script/DeployMERAWalletMetaProxyCloneFactory.s.sol:DeployMERAWalletMetaProxyCloneFactory
 STACK_SCRIPT := script/DeployMERAWalletStack.s.sol:DeployMERAWalletStack
+ENS_SETUP_SCRIPT := script/SetupMERAENSParent.s.sol:SetupMERAENSParent
 
 .PHONY: deploy-factory-polygon deploy-factory-amoy deploy-factory-bsc deploy-factory
 .PHONY: deploy-stack deploy-stack-ethereum deploy-stack-polygon deploy-stack-bsc deploy-stack-base
 .PHONY: deploy-stack-arbitrum deploy-stack-amoy deploy-stack-sepolia deploy-stack-hardhat
+.PHONY: setup-ens-parent execute-ens-parent
 .PHONY: deploy-meta-proxy-clone-factory deploy-meta-proxy-clone-factory-polygon deploy-meta-proxy-clone-factory-amoy deploy-meta-proxy-clone-factory-bsc
 .PHONY: deploy-asset-whitelist-polygon deploy-asset-whitelist-amoy deploy-asset-whitelist-bsc
 .PHONY: deploy-whitelist-router-polygon deploy-whitelist-router-amoy deploy-whitelist-router-bsc
@@ -107,6 +115,14 @@ deploy-stack-sepolia:
 
 deploy-stack-hardhat:
 	@$(MAKE) deploy-stack RPC_URL="$(RPC_URL_HARDHAT)" CHAIN_ID=31337
+
+# Point an existing wrapped or unwrapped ENS parent at a deployed WalletMera wildcard resolver.
+setup-ens-parent:
+	@$(FORGE) script $(ENS_SETUP_SCRIPT) --force --rpc-url $(RPC_URL) --chain $(CHAIN_ID) --broadcast -vvvv
+
+# Recheck/reapply the external ENS resolver and execute a matured WalletMera parent proposal.
+execute-ens-parent:
+	@$(FORGE) script $(ENS_SETUP_SCRIPT) --sig "runAndExecute()" --force --rpc-url $(RPC_URL) --chain $(CHAIN_ID) --broadcast -vvvv
 
 deploy-meta-proxy-clone-factory:
 	@$(MAKE) deploy-factory SCRIPT=script/DeployMERAWalletMetaProxyCloneFactory.s.sol:DeployMERAWalletMetaProxyCloneFactory

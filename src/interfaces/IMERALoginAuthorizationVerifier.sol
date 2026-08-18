@@ -10,10 +10,21 @@ interface IMERALoginAuthorizationVerifier {
     /// @dev Reverts when the registration is not authorized.
     function validateRegistration(MERAWalletLoginRegistryTypes.RegistrationValidationParams calldata params)
         external
-        view;
+        view
+        returns (uint256 parentEpoch);
 
     /// @notice Validates a canonical login swap before a satellite registry applies it.
     /// @param params Migration context supplied by {MERAWalletLoginRegistry}.
     /// @dev Reverts when the migration replay is not authorized.
     function validateMigration(MERAWalletLoginRegistryTypes.MigrationValidationParams calldata params) external view;
+
+    /// @notice Validates an exact canonical ENS parent migration before satellite replay.
+    function validateParentNodeMigration(
+        MERAWalletLoginRegistryTypes.ParentNodeMigrationValidationParams calldata params
+    ) external view;
+
+    /// @notice Validates an exact canonical legacy-parent status update before satellite replay.
+    function validateParentNodeStatus(MERAWalletLoginRegistryTypes.ParentNodeStatusValidationParams calldata params)
+        external
+        view;
 }

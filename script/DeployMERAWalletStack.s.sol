@@ -7,10 +7,12 @@ import {BaseMERAWallet} from "../src/BaseMERAWallet.sol";
 import {MERACrossChainDeployer} from "../src/MERACrossChainDeployer.sol";
 import {MERALoginSignatureVerifier} from "../src/MERALoginSignatureVerifier.sol";
 import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
 import {MERAWalletMetaProxyCloneFactory} from "../src/MERAWalletMetaProxyCloneFactory.sol";
 import {MERACrossChainDeploymentConstants} from "../src/constants/MERACrossChainDeploymentConstants.sol";
 import {MERAWalletConstants} from "../src/constants/MERAWalletConstants.sol";
 import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
+import {IMERAENSResolverHooks} from "../src/interfaces/ens/IMERAENSResolverHooks.sol";
 
 /// @notice Deterministically deploys and configures the complete canonical cross-chain WalletMera stack.
 contract DeployMERAWalletStack is Script {
@@ -29,6 +31,10 @@ contract DeployMERAWalletStack is Script {
     error FactoryImplementationMismatch(address expected, address actual);
     error FactoryRegistryMismatch(address expected, address actual);
     error FactoryWalletNamespaceMismatch(bytes32 expected, bytes32 actual);
+    error RegistryParentNodeMismatch(bytes32 expected, bytes32 actual);
+    error RegistryResolverInvalid(address resolver);
+    error RegistryVerifierInvalid(address verifier);
+    error ResolverRegistryMismatch(address expected, address actual);
 
     struct DeploymentState {
         address deployer;
@@ -36,9 +42,12 @@ contract DeployMERAWalletStack is Script {
         address authorizer;
         MERAWalletLoginRegistryTypes.RegistryMode registryMode;
         bytes32 walletNamespace;
+        bytes32 parentNode;
+        address serviceOperator;
         MERACrossChainDeployer crossChainDeployer;
         BaseMERAWallet implementation;
         MERAWalletLoginRegistry registry;
+        MERAWalletENSResolver ensResolver;
         MERAWalletMetaProxyCloneFactory factory;
         MERALoginSignatureVerifier verifier;
     }
@@ -46,26 +55,30 @@ contract DeployMERAWalletStack is Script {
     function run()
         external
         returns (
-            BaseMERAWallet implementation,
-            MERAWalletLoginRegistry registry,
-            MERAWalletMetaProxyCloneFactory factory,
-            MERALoginSignatureVerifier verifier
+            BaseMERAWallet,
+            MERAWalletLoginRegistry,
+            MERAWalletMetaProxyCloneFactory,
+            MERALoginSignatureVerifier,
+            MERAWalletENSResolver
         )
     {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
-        address authorizer = vm.envAddress("WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS");
-        address governance = vm.envOr("WALLET_MERA_GOVERNANCE_ADDRESS", deployer);
-        require(governance != address(0), InvalidGovernance());
-        MERAWalletLoginRegistryTypes.RegistryMode registryMode = registryModeForChain(block.chainid);
-        bytes32 walletNamespace = walletNamespaceForChain(block.chainid);
+        DeploymentState memory deployment;
+        deployment.deployer = vm.addr(deployerPrivateKey);
+        deployment.authorizer = vm.envAddress("WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS");
+        deployment.governance = vm.envOr("WALLET_MERA_GOVERNANCE_ADDRESS", deployment.deployer);
+        deployment.serviceOperator = vm.envOr("WALLET_MERA_SERVICE_OPERATOR_ADDRESS", address(0));
+        deployment.parentNode = vm.envBytes32("WALLET_MERA_INITIAL_ENS_PARENT_NODE");
+        require(deployment.governance != address(0), InvalidGovernance());
+        deployment.registryMode = registryModeForChain(block.chainid);
+        deployment.walletNamespace = walletNamespaceForChain(block.chainid);
 
         vm.startBroadcast(deployerPrivateKey);
 
-        MERACrossChainDeployer crossChainDeployer = _crossChainDeployer(deployer);
-        implementation = BaseMERAWallet(
+        deployment.crossChainDeployer = _crossChainDeployer(deployment.deployer);
+        deployment.implementation = BaseMERAWallet(
             payable(_deployIfMissing(
-                    crossChainDeployer,
+                    deployment.crossChainDeployer,
                     MERACrossChainDeploymentConstants.WALLET_IMPLEMENTATION_SALT,
                     abi.encodePacked(
                         type(BaseMERAWallet).creationCode,
@@ -73,65 +86,80 @@ contract DeployMERAWalletStack is Script {
                     )
                 ))
         );
-        registry = MERAWalletLoginRegistry(
+        deployment.registry = MERAWalletLoginRegistry(
             payable(_deployIfMissing(
-                    crossChainDeployer,
+                    deployment.crossChainDeployer,
                     MERACrossChainDeploymentConstants.LOGIN_REGISTRY_SALT,
-                    abi.encodePacked(type(MERAWalletLoginRegistry).creationCode, abi.encode(deployer, registryMode))
+                    abi.encodePacked(
+                        type(MERAWalletLoginRegistry).creationCode,
+                        abi.encode(
+                            deployment.deployer,
+                            deployment.registryMode,
+                            deployment.parentNode,
+                            deployment.serviceOperator
+                        )
+                    )
                 ))
         );
-        verifier = MERALoginSignatureVerifier(
+        deployment.ensResolver = _deployResolver(deployment.crossChainDeployer, deployment.registry);
+        deployment.verifier = MERALoginSignatureVerifier(
             _deployIfMissing(
-                crossChainDeployer,
+                deployment.crossChainDeployer,
                 MERACrossChainDeploymentConstants.LOGIN_VERIFIER_SALT,
-                abi.encodePacked(type(MERALoginSignatureVerifier).creationCode, abi.encode(authorizer))
+                abi.encodePacked(type(MERALoginSignatureVerifier).creationCode, abi.encode(deployment.authorizer))
             )
         );
-        factory = MERAWalletMetaProxyCloneFactory(
-            _deployIfMissing(
-                crossChainDeployer,
-                MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT,
-                abi.encodePacked(
-                    type(MERAWalletMetaProxyCloneFactory).creationCode,
-                    abi.encode(address(implementation), address(registry), walletNamespace)
-                )
-            )
+        deployment.factory = _deployFactory(
+            deployment.crossChainDeployer, deployment.implementation, deployment.registry, deployment.walletNamespace
         );
 
-        DeploymentState memory deployment;
-        deployment.deployer = deployer;
-        deployment.governance = governance;
-        deployment.authorizer = authorizer;
-        deployment.registryMode = registryMode;
-        deployment.walletNamespace = walletNamespace;
-        deployment.crossChainDeployer = crossChainDeployer;
-        deployment.implementation = implementation;
-        deployment.registry = registry;
-        deployment.factory = factory;
-        deployment.verifier = verifier;
+        if (deployment.registry.authorizationVerifier() == address(0)) {
+            if (deployment.registry.owner() == deployment.deployer) {
+                deployment.registry.setAuthorizationVerifier(address(deployment.verifier));
+            }
+        }
+        if (deployment.registry.defaultResolver() == address(0)) {
+            require(
+                deployment.registry.owner() == deployment.deployer,
+                RegistryOwnerMismatch(deployment.deployer, deployment.registry.owner())
+            );
+            deployment.registry.setDefaultResolver(address(deployment.ensResolver));
+        }
+        if (!deployment.registry.isFactory(address(deployment.factory))) {
+            require(
+                deployment.registry.owner() == deployment.deployer,
+                RegistryOwnerMismatch(deployment.deployer, deployment.registry.owner())
+            );
+            deployment.registry.addFactory(address(deployment.factory));
+        }
         _validateStack(deployment);
-        if (!registry.isFactory(address(factory))) {
-            require(registry.owner() == deployer, RegistryOwnerMismatch(deployer, registry.owner()));
-            registry.addFactory(address(factory));
-        }
-        if (registry.authorizationVerifier() != address(verifier)) {
-            require(registry.owner() == deployer, RegistryOwnerMismatch(deployer, registry.owner()));
-            registry.setAuthorizationVerifier(address(verifier));
-        }
-        if (governance != deployer) {
-            if (registry.owner() == deployer) {
-                registry.transferOwnership(governance);
+        if (deployment.governance != deployment.deployer) {
+            if (
+                deployment.registry.REGISTRY_MODE() == MERAWalletLoginRegistryTypes.RegistryMode.Canonical
+                    && deployment.registry.owner(deployment.parentNode) == deployment.deployer
+            ) {
+                deployment.registry.setOwner(deployment.parentNode, deployment.governance);
             }
-            if (crossChainDeployer.owner() == deployer) {
-                crossChainDeployer.transferOwnership(governance);
+            if (deployment.registry.owner() == deployment.deployer) {
+                deployment.registry.transferOwnership(deployment.governance);
+            }
+            if (deployment.crossChainDeployer.owner() == deployment.deployer) {
+                deployment.crossChainDeployer.transferOwnership(deployment.governance);
             }
         }
 
-        _validateOwners(governance, crossChainDeployer, registry);
+        _validateOwners(deployment.governance, deployment.crossChainDeployer, deployment.registry);
 
         vm.stopBroadcast();
 
         _logDeployment(deployment);
+        return (
+            deployment.implementation,
+            deployment.registry,
+            deployment.factory,
+            deployment.verifier,
+            deployment.ensResolver
+        );
     }
 
     /// @notice Returns the immutable registry mode for a supported deployment chain.
@@ -196,6 +224,32 @@ contract DeployMERAWalletStack is Script {
         );
     }
 
+    function _deployResolver(MERACrossChainDeployer deployer, MERAWalletLoginRegistry registry)
+        private
+        returns (MERAWalletENSResolver)
+    {
+        bytes memory initCode =
+            abi.encodePacked(type(MERAWalletENSResolver).creationCode, abi.encode(address(registry)));
+        return MERAWalletENSResolver(
+            _deployIfMissing(deployer, MERACrossChainDeploymentConstants.ENS_RESOLVER_SALT, initCode)
+        );
+    }
+
+    function _deployFactory(
+        MERACrossChainDeployer deployer,
+        BaseMERAWallet implementation,
+        MERAWalletLoginRegistry registry,
+        bytes32 walletNamespace
+    ) private returns (MERAWalletMetaProxyCloneFactory) {
+        bytes memory initCode = abi.encodePacked(
+            type(MERAWalletMetaProxyCloneFactory).creationCode,
+            abi.encode(address(implementation), address(registry), walletNamespace)
+        );
+        return MERAWalletMetaProxyCloneFactory(
+            _deployIfMissing(deployer, MERACrossChainDeploymentConstants.WALLET_FACTORY_SALT, initCode)
+        );
+    }
+
     function _validateStack(DeploymentState memory deployment) private view {
         address crossChainDeployerOwner = deployment.crossChainDeployer.owner();
         require(
@@ -210,6 +264,27 @@ contract DeployMERAWalletStack is Script {
         require(
             deployment.registry.REGISTRY_MODE() == deployment.registryMode,
             RegistryModeMismatch(deployment.registryMode, deployment.registry.REGISTRY_MODE())
+        );
+        require(
+            deployment.registry.parentNodeActivationEpoch(deployment.parentNode) == 1,
+            RegistryParentNodeMismatch(deployment.parentNode, deployment.registry.parentNode())
+        );
+        address activeVerifier = deployment.registry.authorizationVerifier();
+        require(
+            activeVerifier == address(0) || activeVerifier.code.length != 0, RegistryVerifierInvalid(activeVerifier)
+        );
+        address activeResolver = deployment.registry.defaultResolver();
+        require(activeResolver.code.length != 0, RegistryResolverInvalid(activeResolver));
+        MERAWalletENSResolver configuredResolver = MERAWalletENSResolver(activeResolver);
+        require(
+            address(configuredResolver.LOGIN_REGISTRY()) == address(deployment.registry)
+                && configuredResolver.supportsInterface(0x9061b923)
+                && configuredResolver.supportsInterface(type(IMERAENSResolverHooks).interfaceId),
+            RegistryResolverInvalid(activeResolver)
+        );
+        require(
+            address(deployment.ensResolver.LOGIN_REGISTRY()) == address(deployment.registry),
+            ResolverRegistryMismatch(address(deployment.registry), address(deployment.ensResolver.LOGIN_REGISTRY()))
         );
         bytes32 expectedImplementationCodeHash = keccak256(type(BaseMERAWallet).runtimeCode);
         require(
@@ -248,6 +323,7 @@ contract DeployMERAWalletStack is Script {
             CrossChainDeployerOwnerMismatch(expectedOwner, crossChainDeployer.owner())
         );
         require(registry.owner() == expectedOwner, RegistryOwnerMismatch(expectedOwner, registry.owner()));
+        require(registry.owner(registry.parentNode()) != address(0), RegistryOwnerMismatch(expectedOwner, address(0)));
     }
 
     function _logDeployment(DeploymentState memory deployment) private pure {
@@ -256,9 +332,12 @@ contract DeployMERAWalletStack is Script {
         console2.log("Login authorizer:", deployment.authorizer);
         console2.log("Registry mode:", uint256(deployment.registryMode));
         console2.logBytes32(deployment.walletNamespace);
+        console2.logBytes32(deployment.parentNode);
+        console2.log("Service operator:", deployment.serviceOperator);
         console2.log("MERACrossChainDeployer:", address(deployment.crossChainDeployer));
         console2.log("BaseMERAWallet implementation:", address(deployment.implementation));
         console2.log("MERAWalletLoginRegistry:", address(deployment.registry));
+        console2.log("MERAWalletENSResolver:", address(deployment.ensResolver));
         console2.log("MERAWalletMetaProxyCloneFactory:", address(deployment.factory));
         console2.log("MERALoginSignatureVerifier:", address(deployment.verifier));
     }

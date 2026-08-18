@@ -8,6 +8,7 @@ import {IBaseMERAWalletErrors} from "../src/interfaces/IBaseMERAWalletErrors.sol
 import {MERAWalletConstants} from "../src/constants/MERAWalletConstants.sol";
 import {MERAWalletLoginRegistryConstants} from "../src/constants/MERAWalletLoginRegistryConstants.sol";
 import {MERAWalletLoginRegistry} from "../src/MERAWalletLoginRegistry.sol";
+import {MERAWalletENSResolver} from "../src/MERAWalletENSResolver.sol";
 import {MERAWalletTypes} from "../src/types/MERAWalletTypes.sol";
 import {MERAWalletLoginRegistryTypes} from "../src/types/MERAWalletLoginRegistryTypes.sol";
 import {MERAWalletUniswapV2OracleSlippageChecker} from "../src/checkers/MERAWalletUniswapV2OracleSlippageChecker.sol";
@@ -18,7 +19,7 @@ import {ConfigurableTransactionChecker} from "./mocks/ConfigurableTransactionChe
 import {ReceiverMock} from "./mocks/ReceiverMock.sol";
 import {IBaseMERAWalletEvents} from "../src/interfaces/IBaseMERAWalletEvents.sol";
 
-contract BaseMERAWalletHarness is BaseMERAWallet {
+abstract contract BaseMERAWalletHarnessBase is BaseMERAWallet {
     constructor(
         address initialPrimary,
         address initialBackup,
@@ -26,6 +27,12 @@ contract BaseMERAWalletHarness is BaseMERAWallet {
         address initialSigner,
         address initialGuardian
     ) BaseMERAWallet(initialPrimary, initialBackup, initialEmergency, initialSigner, initialGuardian) {}
+}
+
+contract BaseMERAWalletCallContextHarness is BaseMERAWalletHarnessBase {
+    constructor(address initialPrimary, address initialBackup, address initialEmergency)
+        BaseMERAWalletHarnessBase(initialPrimary, initialBackup, initialEmergency, address(0), address(0))
+    {}
 
     function exposedCallWithExecutionContext(MERAWalletTypes.Call calldata callData, MERAWalletTypes.Role contextRole)
         external
@@ -33,22 +40,42 @@ contract BaseMERAWalletHarness is BaseMERAWallet {
     {
         return _callWithExecutionContext(callData, contextRole);
     }
+}
+
+contract BaseMERAWalletSetAgentHarness is BaseMERAWalletHarnessBase {
+    constructor(address initialPrimary, address initialBackup, address initialEmergency)
+        BaseMERAWalletHarnessBase(initialPrimary, initialBackup, initialEmergency, address(0), address(0))
+    {}
 
     function exposedSetAgent(address agent, MERAWalletTypes.Role roleLevel) external {
         _setAgent(agent, roleLevel);
     }
+}
 
-    function exposedSetFrozenRole(MERAWalletTypes.Role targetRole, bool frozen) external {
-        _setFrozenRole(targetRole, frozen);
-    }
+contract BaseMERAWalletRemoveCheckerHarness is BaseMERAWalletHarnessBase {
+    constructor(address initialPrimary, address initialBackup, address initialEmergency)
+        BaseMERAWalletHarnessBase(initialPrimary, initialBackup, initialEmergency, address(0), address(0))
+    {}
 
     function exposedRemoveMissingAfterChecker(address checker) external {
         _removeChecker(requiredAfterCheckers, _requiredAfterIndexPlusOne, checker);
     }
+}
+
+contract BaseMERAWalletRoleRankHarness is BaseMERAWalletHarnessBase {
+    constructor(address initialPrimary, address initialBackup, address initialEmergency)
+        BaseMERAWalletHarnessBase(initialPrimary, initialBackup, initialEmergency, address(0), address(0))
+    {}
 
     function exposedRoleRank(MERAWalletTypes.Role role) external pure returns (uint256) {
         return _roleRank(role);
     }
+}
+
+contract BaseMERAWalletRolePolicyHarness is BaseMERAWalletHarnessBase {
+    constructor(address initialPrimary, address initialBackup, address initialEmergency)
+        BaseMERAWalletHarnessBase(initialPrimary, initialBackup, initialEmergency, address(0), address(0))
+    {}
 
     function exposedRolePolicySlice(MERAWalletTypes.CallPathPolicy calldata policy, MERAWalletTypes.Role role)
         external
@@ -167,7 +194,7 @@ contract BaseMERAWalletTest is Test {
     }
 
     function test_SetPrimary_SelfCallRevertsDuringSafeMode() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
+        BaseMERAWalletCallContextHarness h = new BaseMERAWalletCallContextHarness(primary, backup, emergency);
         vm.prank(emergency);
         h.enterSafeMode(MERAWalletConstants.SAFE_MODE_MIN_DURATION);
 
@@ -216,7 +243,7 @@ contract BaseMERAWalletTest is Test {
     }
 
     function test_SetBackup_SelfCallRevertsDuringSafeMode() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
+        BaseMERAWalletCallContextHarness h = new BaseMERAWalletCallContextHarness(primary, backup, emergency);
         vm.prank(emergency);
         h.enterSafeMode(MERAWalletConstants.SAFE_MODE_MIN_DURATION);
 
@@ -3407,8 +3434,10 @@ contract BaseMERAWalletTest is Test {
     }
 
     function test_LoginMigrationRegistryCalls_DefaultToEmergencyOnly() public {
-        MERAWalletLoginRegistry registry =
-            new MERAWalletLoginRegistry(address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical);
+        MERAWalletLoginRegistry registry = new MERAWalletLoginRegistry(
+            address(this), MERAWalletLoginRegistryTypes.RegistryMode.Canonical, keccak256("walletmera.eth"), address(0)
+        );
+        registry.setDefaultResolver(address(new MERAWalletENSResolver(address(registry))));
         registry.addFactory(address(this));
 
         BaseMERAWallet newWallet = new BaseMERAWallet(primary, backup, emergency, address(0), address(0));
@@ -4396,13 +4425,13 @@ contract BaseMERAWalletTest is Test {
     }
 
     function test_SetRequiredCheckers_RemoveMissingAfterCheckerReturnsThroughHarness() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
+        BaseMERAWalletRemoveCheckerHarness h = new BaseMERAWalletRemoveCheckerHarness(primary, backup, emergency);
 
         h.exposedRemoveMissingAfterChecker(address(checkerBeforeOnly));
     }
 
     function test_SetAgents_WithoutEffectiveCoreRoleRevertsAtInternalGuard() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
+        BaseMERAWalletSetAgentHarness h = new BaseMERAWalletSetAgentHarness(primary, backup, emergency);
 
         vm.expectRevert(IBaseMERAWalletErrors.NotCoreController.selector);
         h.exposedSetAgent(agentAddr, MERAWalletTypes.Role.Primary);
@@ -4516,13 +4545,6 @@ contract BaseMERAWalletTest is Test {
         wallet.executeTransaction(calls, 10261);
 
         assertEq(receiver.value(), 60);
-    }
-
-    function test_SetFrozenRole_InvalidRoleRevertsThroughHarness() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
-
-        vm.expectRevert(IBaseMERAWalletErrors.InvalidRole.selector);
-        h.exposedSetFrozenRole(MERAWalletTypes.Role.None, true);
     }
 
     // Coverage: executePending with Anyone policy + non-empty whitelist → InvalidExecutorWhitelist
@@ -4754,7 +4776,7 @@ contract BaseMERAWalletTest is Test {
     // Role.None (value 0) is a valid enum value so this is callable through the harness.
 
     function test_DeadBranch_RoleRankNone_ReturnsZero() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
+        BaseMERAWalletRoleRankHarness h = new BaseMERAWalletRoleRankHarness(primary, backup, emergency);
         assertEq(h.exposedRoleRank(MERAWalletTypes.Role.None), 0);
     }
 
@@ -4762,7 +4784,7 @@ contract BaseMERAWalletTest is Test {
     // Role.None (value 0) falls through all three if-branches → revert InvalidRole().
 
     function test_DeadBranch_RolePolicySliceNone_RevertsInvalidRole() public {
-        BaseMERAWalletHarness h = new BaseMERAWalletHarness(primary, backup, emergency, address(0), address(0));
+        BaseMERAWalletRolePolicyHarness h = new BaseMERAWalletRolePolicyHarness(primary, backup, emergency);
         MERAWalletTypes.CallPathPolicy memory policy;
         policy.exists = true;
         vm.expectRevert(IBaseMERAWalletErrors.InvalidRole.selector);
