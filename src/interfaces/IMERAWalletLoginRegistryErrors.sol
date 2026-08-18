@@ -77,6 +77,10 @@ interface IMERAWalletLoginRegistryErrors {
     error ProtectedLoginNode();
     /// @notice The requested ENS node already has an owner.
     error NodeAlreadyExists();
+    /// @notice A released ENS node still has historical descendants and cannot be reassigned.
+    error NodeHasSubnodeHistory();
+    /// @notice Parent resolver records are controlled by the registry default resolver.
+    error ProtectedParentNode();
     /// @notice Caller is not the registry owner or the restricted service operator.
     error UnauthorizedServiceOperator();
     /// @notice The service operator was not authorized to consume this direct label.

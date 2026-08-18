@@ -31,19 +31,45 @@ contract SetupMERAENSParent is Script {
     error ResolverNotENSIP10();
     error ResolverMissingHooks();
     error ResolverSetupFailed();
+    error ParentActivationFailed();
 
     function run() external {
+        _run(false);
+    }
+
+    /// @notice Reapplies the external ENS resolver and executes a matured parent activation.
+    function runAndExecute() external {
+        _run(true);
+    }
+
+    function _run(bool executeChange) private {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
         IENSRegistry ensRegistry = IENSRegistry(vm.envAddress("ENS_REGISTRY_ADDRESS"));
         bytes32 parentNode = vm.envBytes32("WALLET_MERA_ENS_PARENT_NODE");
         address meraResolver = vm.envAddress("WALLET_MERA_ENS_RESOLVER_ADDRESS");
         address nameWrapperAddress = vm.envOr("ENS_NAME_WRAPPER_ADDRESS", address(0));
 
+        _runConfigured(executeChange, deployerPrivateKey, ensRegistry, parentNode, meraResolver, nameWrapperAddress);
+    }
+
+    function _runConfigured(
+        bool executeChange,
+        uint256 deployerPrivateKey,
+        IENSRegistry ensRegistry,
+        bytes32 parentNode,
+        address meraResolver,
+        address nameWrapperAddress
+    ) internal {
+        address deployer = vm.addr(deployerPrivateKey);
+
         require(address(ensRegistry).code.length != 0 && meraResolver.code.length != 0, InvalidAddress());
         require(parentNode != bytes32(0), InvalidParentNode());
         vm.startBroadcast(deployerPrivateKey);
-        _configure(ensRegistry, parentNode, meraResolver, nameWrapperAddress, deployer);
+        IMERAWalletLoginRegistry loginRegistry =
+            _configure(ensRegistry, parentNode, meraResolver, nameWrapperAddress, deployer);
+        if (executeChange) {
+            _execute(ensRegistry, parentNode, meraResolver, loginRegistry);
+        }
         vm.stopBroadcast();
 
         console2.log("ENS registry:", address(ensRegistry));
@@ -57,8 +83,8 @@ contract SetupMERAENSParent is Script {
         address meraResolver,
         address nameWrapperAddress,
         address deployer
-    ) internal {
-        _validateResolver(parentNode, meraResolver);
+    ) internal returns (IMERAWalletLoginRegistry loginRegistry) {
+        loginRegistry = _validateResolver(parentNode, meraResolver);
         address registryOwner = ensRegistry.owner(parentNode);
         if (registryOwner == nameWrapperAddress && nameWrapperAddress != address(0)) {
             IENSNameWrapper nameWrapper = IENSNameWrapper(nameWrapperAddress);
@@ -76,12 +102,33 @@ contract SetupMERAENSParent is Script {
         require(ensRegistry.resolver(parentNode) == meraResolver, ResolverSetupFailed());
     }
 
-    function _validateResolver(bytes32 parentNode, address meraResolver) internal view {
+    function _execute(
+        IENSRegistry ensRegistry,
+        bytes32 parentNode,
+        address meraResolver,
+        IMERAWalletLoginRegistry loginRegistry
+    ) internal {
+        require(ensRegistry.resolver(parentNode) == meraResolver, ResolverSetupFailed());
+        (MERAWalletLoginRegistryTypes.ParentNodeChangeKind kind, bytes32 pendingNode,,) =
+            loginRegistry.pendingParentNodeChange();
+        require(
+            kind == MERAWalletLoginRegistryTypes.ParentNodeChangeKind.Activate && pendingNode == parentNode,
+            ResolverParentMismatch()
+        );
+        loginRegistry.executeParentNodeChange();
+        require(loginRegistry.parentNode() == parentNode, ParentActivationFailed());
+    }
+
+    function _validateResolver(bytes32 parentNode, address meraResolver)
+        internal
+        view
+        returns (IMERAWalletLoginRegistry loginRegistry)
+    {
         require(meraResolver.code.length != 0, InvalidAddress());
         IMERAENSResolverConfiguration resolver = IMERAENSResolverConfiguration(meraResolver);
         require(resolver.supportsInterface(0x9061b923), ResolverNotENSIP10());
         require(resolver.supportsInterface(type(IMERAENSResolverHooks).interfaceId), ResolverMissingHooks());
-        IMERAWalletLoginRegistry loginRegistry = resolver.LOGIN_REGISTRY();
+        loginRegistry = resolver.LOGIN_REGISTRY();
         require(address(loginRegistry).code.length != 0, ResolverRegistryMismatch());
         bool supported = loginRegistry.isSupportedParentNode(parentNode);
         if (!supported) {

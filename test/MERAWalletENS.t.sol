@@ -163,6 +163,28 @@ contract MERAWalletENSTest is Test {
         registry.proposeParentNode(parentNode);
     }
 
+    function testParentActivationRejectsPreviouslyAllocatedNamespaceAndTimelockRace() public {
+        bytes32 usedParent = registry.setSubnodeOwner(parentNode, keccak256("used"), alice);
+        vm.prank(alice);
+        registry.setSubnodeOwner(usedParent, keccak256("alice"), alice);
+        vm.prank(alice);
+        registry.setOwner(usedParent, address(0));
+
+        assertTrue(registry.nodeEverAllocated(usedParent));
+        assertTrue(registry.nodeHasSubnodeHistory(usedParent));
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ParentNodeAlreadyUsed.selector);
+        registry.proposeParentNode(usedParent);
+
+        bytes32 racedParent = _subnode(parentNode, keccak256("raced"));
+        registry.proposeParentNode(racedParent);
+        registry.setSubnodeOwner(parentNode, keccak256("raced"), alice);
+        vm.prank(alice);
+        registry.setOwner(racedParent, address(0));
+        skip(registry.PARENT_NODE_CHANGE_DELAY());
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ParentNodeAlreadyUsed.selector);
+        registry.executeParentNodeChange();
+    }
+
     function testLegacyParentCanBeDisabledAndRestoredWithoutDeletingRecords() public {
         _register("alice", alice);
         bytes32 aliceNode = registry.nodeOf("alice");
@@ -239,6 +261,8 @@ contract MERAWalletENSTest is Test {
         registry.executeParentNodeChange();
         vm.expectRevert(MERAWalletENSResolver.NameOutsideParent.selector);
         resolver.resolve(_dns2("alice", "new"), abi.encodeWithSignature("addr(bytes32)", aliceB));
+        resolved = resolver.resolve(_dns3("alice", "v2", "new"), abi.encodeWithSignature("addr(bytes32)", synced[0]));
+        assertEq(abi.decode(resolved, (address)), alice);
     }
 
     function testActiveParentDirectWritesCannotOccupyVirtualLoginAlias() public {
@@ -396,6 +420,13 @@ contract MERAWalletENSTest is Test {
         assertEq(registry.owner(parentNode), operator);
     }
 
+    function testParentResolverWritesRevertInsteadOfEmittingNoOp() public {
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ProtectedParentNode.selector);
+        registry.setResolver(parentNode, address(0x1234));
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.ProtectedParentNode.selector);
+        registry.setRecord(parentNode, alice, address(0x1234), 90);
+    }
+
     function testServiceOperatorCreatesOnlyUnusedDirectNodesAndOwnerCanRevokeIt() public {
         bytes32 label = keccak256("registry");
         vm.prank(serviceOperator);
@@ -431,9 +462,51 @@ contract MERAWalletENSTest is Test {
     function testReleasedServiceNodeReclaimClearsOldTarget() public {
         bytes32 label = keccak256("registry");
         bytes32 node = registry.registerServiceDomain(label, address(this), address(0xCAFE), 0);
+        resolver.setAddr(node, 501, bytes("stale-solana"));
+        uint256 previousGeneration = resolver.addressRecordGeneration(node);
         registry.setOwner(node, address(0));
         registry.registerServiceDomain(label, address(this), address(0), 0);
         assertEq(resolver.addr(node), address(0));
+        assertEq(resolver.addr(node, 501), "");
+        assertEq(resolver.addressRecordGeneration(node), previousGeneration + 1);
+    }
+
+    function testReleasedServiceCannotLeakMulticoinIntoLogin() public {
+        bytes32 label = keccak256("alice");
+        bytes32 node = registry.registerServiceDomain(label, address(this), address(0xCAFE), 0);
+        resolver.setAddr(node, 501, bytes("stale-solana"));
+        registry.setOwner(node, address(0));
+
+        _register("alice", alice);
+
+        assertEq(registry.owner(node), alice);
+        assertEq(resolver.addr(node), alice);
+        assertEq(resolver.addr(node, 501), "");
+    }
+
+    function testReleasedServiceWithChildrenCannotBeReclaimedOrBecomeLogin() public {
+        bytes32 label = keccak256("bobby");
+        bytes32 node = registry.registerServiceDomain(label, address(this), address(0xCAFE), 0);
+        registry.setSubnodeOwner(node, keccak256("app"), alice);
+        registry.setOwner(node, address(0));
+
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.NodeHasSubnodeHistory.selector);
+        registry.registerServiceDomain(label, address(this), address(0), 0);
+
+        bytes32 secret = keccak256(abi.encode("bobby", alice));
+        bytes32 commitment = registry.makeCommitment(
+            "bobby", keccak256("bobby"), alice, address(this), bytes32(0), secret, 0, keccak256(""), ""
+        );
+        registry.commit(commitment);
+        skip(60 seconds);
+        MERAWalletLoginRegistryTypes.RegistrationParams memory registration;
+        registration.login = "bobby";
+        registration.walletId = keccak256("bobby");
+        registration.wallet = alice;
+        registration.secret = secret;
+        uint256 price = registry.priceOf("bobby");
+        vm.expectRevert(IMERAWalletLoginRegistryErrors.NodeHasSubnodeHistory.selector);
+        registry.registerLogin{value: price}(registration);
     }
 
     function testLoginMigrationMovesNodeOwnersAndKeepsChildren() public {
@@ -685,6 +758,22 @@ contract MERAWalletENSTest is Test {
             bytes(first),
             bytes1(uint8(bytes(second).length)),
             bytes(second),
+            bytes1(uint8(10)),
+            "walletmera",
+            bytes1(uint8(3)),
+            "eth",
+            bytes1(0)
+        );
+    }
+
+    function _dns3(string memory first, string memory second, string memory third) private pure returns (bytes memory) {
+        return bytes.concat(
+            bytes1(uint8(bytes(first).length)),
+            bytes(first),
+            bytes1(uint8(bytes(second).length)),
+            bytes(second),
+            bytes1(uint8(bytes(third).length)),
+            bytes(third),
             bytes1(uint8(10)),
             "walletmera",
             bytes1(uint8(3)),

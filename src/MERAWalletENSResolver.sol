@@ -26,7 +26,9 @@ contract MERAWalletENSResolver is IMERAENSResolver {
 
     IMERAWalletLoginRegistry public immutable LOGIN_REGISTRY;
 
-    mapping(bytes32 node => mapping(uint256 coinType => bytes target)) private _addresses;
+    mapping(bytes32 node => uint256 generation) public override addressRecordGeneration;
+    mapping(bytes32 node => mapping(uint256 generation => mapping(uint256 coinType => bytes target))) private
+        _addresses;
 
     error InvalidRegistry();
     error CanonicalRegistryOnly();
@@ -71,6 +73,7 @@ contract MERAWalletENSResolver is IMERAENSResolver {
     function setAddrFromRegistry(bytes32 node, address newAddress) external override {
         require(msg.sender == address(LOGIN_REGISTRY), UnauthorizedAddressUpdate());
         require(!LOGIN_REGISTRY.isLoginNode(node), ProtectedLoginNode());
+        _resetAddressRecords(node);
         _setAddress(node, _ETH_COIN_TYPE, abi.encodePacked(newAddress));
     }
 
@@ -78,6 +81,7 @@ contract MERAWalletENSResolver is IMERAENSResolver {
     function syncLoginAddrFromRegistry(bytes32 node) external override {
         require(msg.sender == address(LOGIN_REGISTRY), UnauthorizedAddressUpdate());
         require(LOGIN_REGISTRY.isLoginNode(node), ProtectedLoginNode());
+        _resetAddressRecords(node);
         address loginOwner = LOGIN_REGISTRY.owner(node);
         emit AddrChanged(node, loginOwner);
         emit AddressChanged(node, _ETH_COIN_TYPE, abi.encodePacked(loginOwner));
@@ -124,7 +128,7 @@ contract MERAWalletENSResolver is IMERAENSResolver {
         if (LOGIN_REGISTRY.isLoginNode(node)) {
             return LOGIN_REGISTRY.owner(node);
         }
-        bytes memory encoded = _addresses[node][_ETH_COIN_TYPE];
+        bytes memory encoded = _addresses[node][addressRecordGeneration[node]][_ETH_COIN_TYPE];
         if (encoded.length != 20) return address(0);
         address result;
         assembly ("memory-safe") {
@@ -137,11 +141,11 @@ contract MERAWalletENSResolver is IMERAENSResolver {
         if (coinType == _ETH_COIN_TYPE && LOGIN_REGISTRY.isLoginNode(node)) {
             return abi.encodePacked(LOGIN_REGISTRY.owner(node));
         }
-        return _addresses[node][coinType];
+        return _addresses[node][addressRecordGeneration[node]][coinType];
     }
 
     function _setAddress(bytes32 node, uint256 coinType, bytes memory newAddress) private {
-        _addresses[node][coinType] = newAddress;
+        _addresses[node][addressRecordGeneration[node]][coinType] = newAddress;
         if (coinType == _ETH_COIN_TYPE) {
             address decodedAddress;
             assembly ("memory-safe") {
@@ -150,6 +154,12 @@ contract MERAWalletENSResolver is IMERAENSResolver {
             emit AddrChanged(node, decodedAddress);
         }
         emit AddressChanged(node, coinType, newAddress);
+    }
+
+    function _resetAddressRecords(bytes32 node) private {
+        uint256 nextGeneration = addressRecordGeneration[node] + 1;
+        addressRecordGeneration[node] = nextGeneration;
+        emit AddressRecordsReset(node, nextGeneration);
     }
 
     function _requireAddressAuthorised(bytes32 node) private view {

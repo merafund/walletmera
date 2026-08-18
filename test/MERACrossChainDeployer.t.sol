@@ -255,44 +255,77 @@ contract MERACrossChainDeployerTest is Test {
     }
 
     function testDeploymentScriptRerunToleratesGovernanceENSRotations() public {
-        uint256 deployerPrivateKey = 0xA11CE123;
-        address governance = address(0xB0B);
-        address rotatedServiceOperator = address(0x515E);
-        address rotatedParentOwner = address(0xE115);
-        bytes32 parentNode = keccak256("walletmera.eth");
-        bytes32 migratedParentNode = keccak256("walletmera-next.eth");
-        SingletonCreate2FactoryMock singletonFactory = new SingletonCreate2FactoryMock();
-        vm.etch(MERAWalletConstants.DETERMINISTIC_CREATE2_DEPLOYER, address(singletonFactory).code);
-        vm.setEnv("PRIVATE_KEY", vm.toString(deployerPrivateKey));
-        vm.setEnv("WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS", vm.toString(authorizer));
-        vm.setEnv("WALLET_MERA_GOVERNANCE_ADDRESS", vm.toString(governance));
-        vm.setEnv("WALLET_MERA_SERVICE_OPERATOR_ADDRESS", vm.toString(address(0)));
-        vm.setEnv("WALLET_MERA_ENS_PARENT_NODE", vm.toString(parentNode));
+        uint256 cleanState = vm.snapshotState();
+        {
+            uint256 deployerPrivateKey = 0xA11CE123;
+            address governance = address(0xB0B);
+            address rotatedServiceOperator = address(0x515E);
+            address rotatedParentOwner = address(0xE115);
+            bytes32 parentNode = keccak256("walletmera.eth");
+            bytes32 migratedParentNode = keccak256("walletmera-next.eth");
+            SingletonCreate2FactoryMock singletonFactory = new SingletonCreate2FactoryMock();
+            vm.etch(MERAWalletConstants.DETERMINISTIC_CREATE2_DEPLOYER, address(singletonFactory).code);
+            vm.setEnv("PRIVATE_KEY", vm.toString(deployerPrivateKey));
+            vm.setEnv("WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS", vm.toString(authorizer));
+            vm.setEnv("WALLET_MERA_GOVERNANCE_ADDRESS", vm.toString(governance));
+            vm.setEnv("WALLET_MERA_SERVICE_OPERATOR_ADDRESS", vm.toString(address(0)));
+            vm.setEnv("WALLET_MERA_INITIAL_ENS_PARENT_NODE", vm.toString(parentNode));
+            vm.setEnv("WALLET_MERA_ENS_PARENT_NODE", vm.toString(parentNode));
 
-        DeployMERAWalletStack script = new DeployMERAWalletStack();
-        (, MERAWalletLoginRegistry registry,,, MERAWalletENSResolver deterministicResolver) = script.run();
-        assertEq(registry.owner(), governance);
-        assertEq(registry.owner(parentNode), governance);
+            DeployMERAWalletStack script = new DeployMERAWalletStack();
+            (, MERAWalletLoginRegistry registry,,, MERAWalletENSResolver deterministicResolver) = script.run();
+            assertEq(registry.owner(), governance);
+            assertEq(registry.owner(parentNode), governance);
 
-        MERAWalletENSResolver replacement = new MERAWalletENSResolver(address(registry));
-        vm.startPrank(governance);
-        registry.setServiceOperator(rotatedServiceOperator);
-        registry.setDefaultResolver(address(replacement));
-        registry.setOwner(parentNode, rotatedParentOwner);
-        registry.proposeParentNode(migratedParentNode);
-        vm.stopPrank();
-        skip(registry.PARENT_NODE_CHANGE_DELAY());
-        vm.prank(governance);
-        registry.executeParentNodeChange();
+            MERAWalletENSResolver replacement = new MERAWalletENSResolver(address(registry));
+            vm.startPrank(governance);
+            registry.setServiceOperator(rotatedServiceOperator);
+            registry.setDefaultResolver(address(replacement));
+            registry.setOwner(parentNode, rotatedParentOwner);
+            registry.proposeParentNode(migratedParentNode);
+            vm.stopPrank();
+            skip(registry.PARENT_NODE_CHANGE_DELAY());
+            vm.prank(governance);
+            registry.executeParentNodeChange();
+            vm.setEnv("WALLET_MERA_ENS_PARENT_NODE", vm.toString(migratedParentNode));
 
-        (, MERAWalletLoginRegistry rerunRegistry,,, MERAWalletENSResolver rerunDeterministicResolver) = script.run();
-        assertEq(address(rerunRegistry), address(registry));
-        assertEq(address(rerunDeterministicResolver), address(deterministicResolver));
-        assertEq(registry.serviceOperator(), rotatedServiceOperator);
-        assertEq(registry.defaultResolver(), address(replacement));
-        assertEq(registry.owner(parentNode), rotatedParentOwner);
-        assertEq(registry.parentNode(), migratedParentNode);
-        assertEq(registry.parentNodeActivationEpoch(parentNode), 1);
+            (, MERAWalletLoginRegistry rerunRegistry,,, MERAWalletENSResolver rerunDeterministicResolver) = script.run();
+            assertEq(address(rerunRegistry), address(registry));
+            assertEq(address(rerunDeterministicResolver), address(deterministicResolver));
+            assertEq(registry.serviceOperator(), rotatedServiceOperator);
+            assertEq(registry.defaultResolver(), address(replacement));
+            assertEq(registry.owner(parentNode), rotatedParentOwner);
+            assertEq(registry.parentNode(), migratedParentNode);
+            assertEq(registry.parentNodeActivationEpoch(parentNode), 1);
+        }
+
+        assertTrue(vm.revertToState(cleanState));
+        {
+            uint256 satelliteDeployerPrivateKey = 0xA11CE124;
+            address deploymentOwner = vm.addr(satelliteDeployerPrivateKey);
+            address governance = address(0xB0B);
+            bytes32 initialParentNode = keccak256("walletmera.eth");
+            SingletonCreate2FactoryMock satelliteSingletonFactory = new SingletonCreate2FactoryMock();
+            vm.etch(MERAWalletConstants.DETERMINISTIC_CREATE2_DEPLOYER, address(satelliteSingletonFactory).code);
+            vm.setEnv("PRIVATE_KEY", vm.toString(satelliteDeployerPrivateKey));
+            vm.setEnv("WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS", vm.toString(authorizer));
+            vm.setEnv("WALLET_MERA_GOVERNANCE_ADDRESS", vm.toString(governance));
+            vm.setEnv("WALLET_MERA_SERVICE_OPERATOR_ADDRESS", vm.toString(address(0)));
+            vm.setEnv("WALLET_MERA_INITIAL_ENS_PARENT_NODE", vm.toString(initialParentNode));
+            vm.chainId(137);
+
+            DeployMERAWalletStack satelliteScript = new DeployMERAWalletStack();
+            (, MERAWalletLoginRegistry satelliteRegistry,,,) = satelliteScript.run();
+
+            assertEq(
+                uint256(satelliteRegistry.REGISTRY_MODE()), uint256(MERAWalletLoginRegistryTypes.RegistryMode.Satellite)
+            );
+            assertEq(satelliteRegistry.owner(), governance);
+            assertEq(satelliteRegistry.owner(initialParentNode), deploymentOwner);
+            (, MERAWalletLoginRegistry rerunSatelliteRegistry,,,) = satelliteScript.run();
+            assertEq(address(rerunSatelliteRegistry), address(satelliteRegistry));
+            assertEq(rerunSatelliteRegistry.owner(), governance);
+        }
     }
 
     function _withDifferentMetadata(bytes memory creationCode) private pure returns (bytes memory) {

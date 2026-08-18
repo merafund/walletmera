@@ -29,7 +29,7 @@ contract DeployMERAWalletMetaProxyCloneFactory is Script {
         registry = new MERAWalletLoginRegistry(
             deployer,
             MERAWalletLoginRegistryTypes.RegistryMode.Canonical,
-            vm.envBytes32("WALLET_MERA_ENS_PARENT_NODE"),
+            vm.envBytes32("WALLET_MERA_INITIAL_ENS_PARENT_NODE"),
             vm.envOr("WALLET_MERA_SERVICE_OPERATOR_ADDRESS", address(0))
         );
         MERAWalletENSResolver ensResolver = new MERAWalletENSResolver(address(registry));

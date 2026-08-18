@@ -7,7 +7,9 @@ import {IMERAENSResolverHooks} from "./IMERAENSResolverHooks.sol";
 interface IMERAENSResolver is IMERAENSResolverHooks {
     event AddrChanged(bytes32 indexed node, address addr);
     event AddressChanged(bytes32 indexed node, uint256 coinType, bytes newAddress);
+    event AddressRecordsReset(bytes32 indexed node, uint256 generation);
 
+    function addressRecordGeneration(bytes32 node) external view returns (uint256);
     function addr(bytes32 node) external view returns (address payable);
     function addr(bytes32 node, uint256 coinType) external view returns (bytes memory);
     function setAddr(bytes32 node, address newAddress) external;

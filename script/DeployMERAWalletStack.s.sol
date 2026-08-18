@@ -68,7 +68,7 @@ contract DeployMERAWalletStack is Script {
         deployment.authorizer = vm.envAddress("WALLET_MERA_LOGIN_AUTHORIZER_ADDRESS");
         deployment.governance = vm.envOr("WALLET_MERA_GOVERNANCE_ADDRESS", deployment.deployer);
         deployment.serviceOperator = vm.envOr("WALLET_MERA_SERVICE_OPERATOR_ADDRESS", address(0));
-        deployment.parentNode = vm.envBytes32("WALLET_MERA_ENS_PARENT_NODE");
+        deployment.parentNode = vm.envBytes32("WALLET_MERA_INITIAL_ENS_PARENT_NODE");
         require(deployment.governance != address(0), InvalidGovernance());
         deployment.registryMode = registryModeForChain(block.chainid);
         deployment.walletNamespace = walletNamespaceForChain(block.chainid);
@@ -134,7 +134,10 @@ contract DeployMERAWalletStack is Script {
         }
         _validateStack(deployment);
         if (deployment.governance != deployment.deployer) {
-            if (deployment.registry.owner(deployment.parentNode) == deployment.deployer) {
+            if (
+                deployment.registry.REGISTRY_MODE() == MERAWalletLoginRegistryTypes.RegistryMode.Canonical
+                    && deployment.registry.owner(deployment.parentNode) == deployment.deployer
+            ) {
                 deployment.registry.setOwner(deployment.parentNode, deployment.governance);
             }
             if (deployment.registry.owner() == deployment.deployer) {

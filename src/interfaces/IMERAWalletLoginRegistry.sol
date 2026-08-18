@@ -27,6 +27,10 @@ interface IMERAWalletLoginRegistry is IMERAWalletLoginRegistryMigration, IENSReg
     function parentNodeRetirementEpoch(bytes32 node) external view returns (uint256);
     /// @notice Canonical parent epoch assigned to a registered login.
     function loginRegistrationEpoch(bytes32 loginHash) external view returns (uint256);
+    /// @notice Returns whether this registry has ever allocated `node` as an ENS record.
+    function nodeEverAllocated(bytes32 node) external view returns (bool);
+    /// @notice Returns whether this registry has ever allocated a direct child below `node`.
+    function nodeHasSubnodeHistory(bytes32 node) external view returns (bool);
     /// @notice Pending canonical parent operation.
     function pendingParentNodeChange()
         external

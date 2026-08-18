@@ -84,6 +84,17 @@ contract ENSNameWrapperSetupMock {
 }
 
 contract SetupMERAENSParentHarness is SetupMERAENSParent {
+    function runConfigured(
+        bool executeChange,
+        uint256 deployerPrivateKey,
+        IENSRegistry ensRegistry,
+        bytes32 parentNode,
+        address meraResolver,
+        address nameWrapperAddress
+    ) external {
+        _runConfigured(executeChange, deployerPrivateKey, ensRegistry, parentNode, meraResolver, nameWrapperAddress);
+    }
+
     function configure(
         IENSRegistry ensRegistry,
         bytes32 parentNode,
@@ -92,6 +103,25 @@ contract SetupMERAENSParentHarness is SetupMERAENSParent {
         address deployer
     ) external {
         _configure(ensRegistry, parentNode, meraResolver, nameWrapperAddress, deployer);
+    }
+
+    function execute(IENSRegistry ensRegistry, bytes32 parentNode, address meraResolver) external {
+        _execute(ensRegistry, parentNode, meraResolver, _validateResolver(parentNode, meraResolver));
+    }
+
+    function configureAndExecute(
+        IENSRegistry ensRegistry,
+        bytes32 parentNode,
+        address meraResolver,
+        address nameWrapperAddress,
+        address deployer
+    ) external {
+        _execute(
+            ensRegistry,
+            parentNode,
+            meraResolver,
+            _configure(ensRegistry, parentNode, meraResolver, nameWrapperAddress, deployer)
+        );
     }
 }
 
@@ -137,6 +167,80 @@ contract SetupMERAENSParentTest is Test {
 
         assertEq(ensRegistry.resolver(nextParent), address(meraResolver));
         assertEq(loginRegistry.parentNode(), PARENT_NODE);
+    }
+
+    function testExecutionRechecksExternalResolverAndCanReconfigureBeforeActivation() public {
+        bytes32 nextParent = keccak256("walletmera-next.eth");
+        loginRegistry.proposeParentNode(nextParent);
+        ensRegistry.seedOwner(nextParent, OWNER);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), nextParent, address(meraResolver), address(0), OWNER);
+        skip(loginRegistry.PARENT_NODE_CHANGE_DELAY());
+        ensRegistry.setResolver(nextParent, address(0xBEEF));
+        loginRegistry.transferOwnership(address(setupScript));
+
+        vm.expectRevert(SetupMERAENSParent.ResolverSetupFailed.selector);
+        setupScript.execute(IENSRegistry(address(ensRegistry)), nextParent, address(meraResolver));
+
+        setupScript.configureAndExecute(
+            IENSRegistry(address(ensRegistry)), nextParent, address(meraResolver), address(0), OWNER
+        );
+        assertEq(ensRegistry.resolver(nextParent), address(meraResolver));
+        assertEq(loginRegistry.parentNode(), nextParent);
+    }
+
+    function testExecutionRejectsDifferentPendingParent() public {
+        bytes32 nextParent = keccak256("walletmera-next.eth");
+        loginRegistry.proposeParentNode(nextParent);
+        ensRegistry.setResolver(PARENT_NODE, address(meraResolver));
+
+        vm.expectRevert(SetupMERAENSParent.ResolverParentMismatch.selector);
+        setupScript.execute(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver));
+    }
+
+    function testConfiguredRunConfiguresCurrentParent() public {
+        uint256 deployerPrivateKey = 0xA11CE;
+        address deployer = vm.addr(deployerPrivateKey);
+        ensRegistry.seedOwner(PARENT_NODE, deployer);
+
+        setupScript.runConfigured(
+            false,
+            deployerPrivateKey,
+            IENSRegistry(address(ensRegistry)),
+            PARENT_NODE,
+            address(meraResolver),
+            address(0)
+        );
+
+        assertEq(ensRegistry.resolver(PARENT_NODE), address(meraResolver));
+    }
+
+    function testConfiguredRunExecutesMaturePendingParent() public {
+        uint256 deployerPrivateKey = 0xA11CE;
+        address deployer = vm.addr(deployerPrivateKey);
+        bytes32 nextParent = keccak256("walletmera-next.eth");
+        loginRegistry.proposeParentNode(nextParent);
+        loginRegistry.transferOwnership(deployer);
+        ensRegistry.seedOwner(nextParent, deployer);
+        skip(loginRegistry.PARENT_NODE_CHANGE_DELAY());
+
+        setupScript.runConfigured(
+            true, deployerPrivateKey, IENSRegistry(address(ensRegistry)), nextParent, address(meraResolver), address(0)
+        );
+
+        assertEq(ensRegistry.resolver(nextParent), address(meraResolver));
+        assertEq(loginRegistry.parentNode(), nextParent);
+    }
+
+    function testConfigureRejectsRegistryThatDoesNotPersistResolver() public {
+        ensRegistry.seedOwner(PARENT_NODE, OWNER);
+        vm.mockCall(
+            address(ensRegistry),
+            abi.encodeWithSelector(IENSRegistry.setResolver.selector, PARENT_NODE, address(meraResolver)),
+            bytes("")
+        );
+
+        vm.expectRevert(SetupMERAENSParent.ResolverSetupFailed.selector);
+        setupScript.configure(IENSRegistry(address(ensRegistry)), PARENT_NODE, address(meraResolver), address(0), OWNER);
     }
 
     function testRejectsParentThatIsNeitherSupportedNorPending() public {

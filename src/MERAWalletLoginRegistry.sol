@@ -47,6 +47,10 @@ contract MERAWalletLoginRegistry is
     mapping(bytes32 node => uint256 epoch) public override parentNodeRetirementEpoch;
     /// @inheritdoc IMERAWalletLoginRegistry
     mapping(bytes32 loginHash => uint256 epoch) public override loginRegistrationEpoch;
+    /// @inheritdoc IMERAWalletLoginRegistry
+    mapping(bytes32 node => bool allocated) public override nodeEverAllocated;
+    /// @inheritdoc IMERAWalletLoginRegistry
+    mapping(bytes32 node => bool hasHistory) public override nodeHasSubnodeHistory;
     /// @notice Single timelocked parent operation on the canonical registry.
     MERAWalletLoginRegistryTypes.PendingParentNodeChange public override pendingParentNodeChange;
     /// @notice Resolver assigned to newly created login and service nodes.
@@ -116,6 +120,7 @@ contract MERAWalletLoginRegistry is
         parentEpoch = 1;
         parentNodeStatus[initialParentNode] = MERAWalletLoginRegistryTypes.ParentNodeStatus.Active;
         parentNodeActivationEpoch[initialParentNode] = 1;
+        nodeEverAllocated[initialParentNode] = true;
         serviceOperator = initialServiceOperator;
         _ensRecords[initialParentNode].owner = initialOwner;
     }
@@ -166,6 +171,7 @@ contract MERAWalletLoginRegistry is
             parentNodeStatus[newParentNode] == MERAWalletLoginRegistryTypes.ParentNodeStatus.Unsupported,
             ParentNodeAlreadyUsed()
         );
+        require(!nodeEverAllocated[newParentNode], ParentNodeAlreadyUsed());
         require(owner(newParentNode) == address(0), NodeAlreadyExists());
         _requireNoPendingParentNodeChange();
 
@@ -226,6 +232,7 @@ contract MERAWalletLoginRegistry is
                 parentNodeStatus[pending.node] == MERAWalletLoginRegistryTypes.ParentNodeStatus.Unsupported,
                 ParentNodeAlreadyUsed()
             );
+            require(!nodeEverAllocated[pending.node], ParentNodeAlreadyUsed());
             require(owner(pending.node) == address(0), NodeAlreadyExists());
             _activateParentNode(pending.node, parentEpoch + 1);
         } else {
@@ -321,6 +328,7 @@ contract MERAWalletLoginRegistry is
     function setResolver(bytes32 node, address newResolver) external override onlyCanonical {
         _requireNodeAuthorised(node);
         _requireMutableNode(node);
+        _requireMutableResolverNode(node);
         _ensRecords[node].resolver = newResolver;
         emit NewResolver(node, newResolver);
     }
@@ -340,6 +348,7 @@ contract MERAWalletLoginRegistry is
     {
         _requireNodeAuthorised(node);
         _requireMutableNode(node);
+        _requireMutableResolverNode(node);
         _ensRecords[node].resolver = newResolver;
         _ensRecords[node].ttl = newTTL;
         emit NewResolver(node, newResolver);
@@ -358,6 +367,7 @@ contract MERAWalletLoginRegistry is
         _requireDirectSubnodeWriteAllowed(node, label);
         subnode = _subnode(node, label);
         _requireMutableNode(subnode);
+        _recordSubnodeAllocation(node, subnode);
         _ensRecords[subnode].owner = newOwner;
         emit NewOwner(node, label, newOwner);
     }
@@ -372,6 +382,7 @@ contract MERAWalletLoginRegistry is
         _requireDirectSubnodeWriteAllowed(node, label);
         bytes32 subnode = _subnode(node, label);
         _requireMutableNode(subnode);
+        _recordSubnodeAllocation(node, subnode);
         _ensRecords[subnode] = ENSRecord({owner: newOwner, resolver: newResolver, ttl: newTTL});
         emit NewOwner(node, label, newOwner);
         emit NewResolver(subnode, newResolver);
@@ -396,9 +407,11 @@ contract MERAWalletLoginRegistry is
         bytes32 activeParentNode = parentNode;
         node = _subnode(activeParentNode, label);
         require(owner(node) == address(0), NodeAlreadyExists());
+        require(!nodeHasSubnodeHistory[node], NodeHasSubnodeHistory());
 
         address nodeResolver = defaultResolver;
         require(nodeResolver != address(0), DefaultResolverNotSet());
+        _recordSubnodeAllocation(activeParentNode, node);
         _ensRecords[node] = ENSRecord({owner: nodeOwner, resolver: nodeResolver, ttl: nodeTTL});
         IMERAENSResolver(nodeResolver).setAddrFromRegistry(node, target);
 
@@ -441,6 +454,7 @@ contract MERAWalletLoginRegistry is
         bytes32 activeParentNode = parentNode;
         bytes32 loginNode = _subnode(activeParentNode, loginHash);
         require(owner(loginNode) == address(0), NodeAlreadyExists());
+        require(!nodeHasSubnodeHistory[loginNode], NodeHasSubnodeHistory());
         require(loginHashByWallet[registration.wallet] == bytes32(0), AddressAlreadyHasLogin());
         require(
             walletByWalletId[registration.walletId] == address(0)
@@ -598,6 +612,7 @@ contract MERAWalletLoginRegistry is
             parentNodeStatus[newParentNode] == MERAWalletLoginRegistryTypes.ParentNodeStatus.Unsupported,
             ParentNodeAlreadyUsed()
         );
+        require(!nodeEverAllocated[newParentNode], ParentNodeAlreadyUsed());
         require(owner(newParentNode) == address(0), NodeAlreadyExists());
 
         uint256 nonce = parentNodeChangeNonce;
@@ -899,6 +914,12 @@ contract MERAWalletLoginRegistry is
         require(!_loginNodes[node], ProtectedLoginNode());
     }
 
+    function _requireMutableResolverNode(bytes32 node) private view {
+        require(
+            parentNodeStatus[node] == MERAWalletLoginRegistryTypes.ParentNodeStatus.Unsupported, ProtectedParentNode()
+        );
+    }
+
     function _requireDirectSubnodeWriteAllowed(bytes32 node, bytes32 label) private view {
         MERAWalletLoginRegistryTypes.ParentNodeStatus status = parentNodeStatus[node];
         if (status == MERAWalletLoginRegistryTypes.ParentNodeStatus.Unsupported) return;
@@ -935,6 +956,7 @@ contract MERAWalletLoginRegistry is
         address wallet,
         address loginResolver
     ) private {
+        _recordSubnodeAllocation(targetParentNode, node);
         _loginNodes[node] = true;
         loginHashByNode[node] = loginHash;
         _ensRecords[node].owner = wallet;
@@ -962,6 +984,7 @@ contract MERAWalletLoginRegistry is
         parentNodeActivationEpoch[newParentNode] = newParentEpoch;
         parentNode = newParentNode;
         parentEpoch = newParentEpoch;
+        nodeEverAllocated[newParentNode] = true;
         _ensRecords[newParentNode] = ENSRecord({owner: Ownable.owner(), resolver: loginResolver, ttl: uint64(0)});
 
         uint256 nonce = parentNodeChangeNonce;
@@ -986,8 +1009,14 @@ contract MERAWalletLoginRegistry is
     }
 
     function _setNodeOwner(bytes32 node, address newOwner) private {
+        nodeEverAllocated[node] = true;
         _ensRecords[node].owner = newOwner;
         emit Transfer(node, newOwner);
+    }
+
+    function _recordSubnodeAllocation(bytes32 node, bytes32 subnode) private {
+        nodeHasSubnodeHistory[node] = true;
+        nodeEverAllocated[subnode] = true;
     }
 
     function _isCompatibleResolver(address candidate) private view returns (bool) {
